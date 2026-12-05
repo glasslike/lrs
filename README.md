@@ -112,6 +112,12 @@ opened: Squish (`.sqd` and `.sqi`) or JAM (`.jhr` and `.jdx`). Both pairs
 for one name are logged and left alone. New lines are appended under
 `[areas]`. Nothing above that header is rewritten.
 
+That name match is a limit of fully automatic setup (the comfortable
+default): the base file stem must equal the echo tag, letter case
+aside, or the node will not pick the echo up when the point first
+lists that tag. Manual config is fine as before — list the echo with
+an explicit `echoarea TAG path` when the files are named differently.
+
 On the point, `sync` picks up new `.sqd` and `.jhr` files in `echodir`
 and asks the node about those cursors in the same pass. On the node an
 echo appears only when the point named its tag and the base is already

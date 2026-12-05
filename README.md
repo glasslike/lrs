@@ -297,8 +297,13 @@ once where the node's cursor is. The question has no place of its own:
 {"tag":"RU.GOLDED","gen":0,"seen":0,"date":"-","updated":"-","request":1,"msgid":"-"}
 ```
 
-The node answers with its own cursor in the same pass. The counter does
-not grow because of the answer. The node itself does not send lines
+The node answers with its own cursor in the same pass, when it already
+has one. The counter does not grow because of the answer. If lastread
+is still before the first message, or that message has no MSGID, there
+is no generation yet and there is nothing to answer with. The question
+is not discarded: the inbound snapshot is removed, and the answer goes
+out on the later run that can first name the cursor. The question
+itself does not move lastread. The node itself does not send lines
 without a cursor: the point owns the list.
 
 When that question is the winning record for the echo in the client's
@@ -327,7 +332,7 @@ Per echo:
 | `updated` | Timestamp stored with the current cursor. |
 | `pending` | A remote cursor that could not be written yet, with its `msgid`, `date`, `gen`, `seen`, `updated`, and `from`. |
 | `ask`, `asked` | Client only. `ask` means the node has not yet given us a cursor. `asked` means that request is already in a queued file. Do not ask again on later syncs. |
-| `reply` | The peer needs the cursor we already store. The next export includes it and does not bump `gen`. |
+| `reply` | The peer asked for the cursor. Export includes the stored place and does not bump `gen`. If there is no generation yet, the flag stays until the run that can first name that place. |
 | `hold` | A remote cursor was taken for a new echo and is not in the base yet. Do not publish the local position until that write succeeds. |
 
 Also remembered: the number of the last file (`sendseq`) and the name
@@ -501,9 +506,12 @@ rescan the cursor is often there only because the echo was opened.
 1. The point asks. Its own MSGID is not in the question.
 2. The node remembers its current lastread as generation 1, when the
    message has a MSGID. The question itself does not move the node's
-   cursor.
+   cursor. No MSGID, or the cursor still before the first message,
+   means there is no generation and GoldED stays where it was.
 3. The node answers with that place. The generation does not grow
-   because of the answer.
+   because of the answer. When there is no place yet, the node keeps
+   the question and answers on the run that can first name the cursor.
+   Until that answer exists, the point does not send its own reading.
 4. The point writes that message locally. It still has no generation of
    its own: it has not read anything since the introduction.
 5. The point has nothing to send. The base holds the same message it

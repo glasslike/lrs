@@ -229,6 +229,55 @@ static int put_lastread(Base *base, const CfgArea *area, StArea *st,
     return 0;
 }
 
+/* The peer asked for a cursor this side has not recorded. The inbound
+ * file is deleted at the end of this run, so the reason has to be in
+ * the log: GoldED can be sitting on a message this process never
+ * reads (another Squish user, an unknown JAM user, a message with no
+ * MSGID). reply is set by the caller and stays set until a generation
+ * exists and export actually queues it. */
+static void log_no_cursor(const Config *cfg, const CfgArea *area)
+{
+    Base base;
+    uint32_t msgno = 0;
+    char msgid[LRP_MSGID];
+    int rc;
+    rc = base_open(&base, area->path, cfg->squishuser, cfg->jamuser, 0);
+    if (rc == 2) {
+        log_msg("%s: no cursor to send, base is gone", area->tag);
+        return;
+    }
+    if (rc == 1) {
+        log_msg("%s: no cursor to send, base is open", area->tag);
+        return;
+    }
+    if (rc != 0) {
+        log_msg("%s: no cursor to send, cannot open the base", area->tag);
+        return;
+    }
+    rc = base_read_lastread(&base, &msgno, NULL);
+    if (rc == -2) {
+        base_close(&base);
+        log_msg("%s: no cursor to send, JAM user is unknown", area->tag);
+        return;
+    }
+    if (rc != 0) {
+        base_close(&base);
+        log_msg("%s: no cursor to send, cannot read lastread", area->tag);
+        return;
+    }
+    if (msgno == 0) {
+        base_close(&base);
+        log_msg("%s: no cursor to send, lastread is before the first message", area->tag);
+        return;
+    }
+    msgid[0] = '\0';
+    if (base_msgid_of(&base, msgno, msgid, sizeof msgid, NULL) != 0)
+        log_msg("%s: no cursor to send, message %u has no MSGID", area->tag, msgno);
+    else
+        log_msg("%s: no cursor to send", area->tag);
+    base_close(&base);
+}
+
 static int apply_remote(const Config *cfg, const CfgArea *area, StArea *st,
     const char *from, const char *msgid, int64_t date, uint32_t gen, uint32_t seen, int64_t updated,
     int request)
@@ -237,16 +286,20 @@ static int apply_remote(const Config *cfg, const CfgArea *area, StArea *st,
     Base base;
     int opened;
     SqHit hit;
-    /* A request is not a cursor. The server has already baselined its
-     * own lastread. That position matches state, so export would
-     * otherwise see no movement and queue nothing. reply forces the
-     * same sync to attach the stored cursor. When the request is the
-     * newest snapshot's record, the caller has already forgotten the
-     * client generation counter. The reply is still our stored cursor. */
+    /* A request is not a cursor. It does not move lastread. The server
+     * baselined its own position earlier in this run when that position
+     * was a real message. Export would then see no movement and queue
+     * nothing, so reply forces the stored cursor into the snapshot.
+     * reply is set even when there is still no generation: the request
+     * file is about to be removed, and the point will not ask again.
+     * The next sync sends the cursor once baseline can name it. */
     if (request) {
         log_msg("%s: position requested", area->tag);
-        if (cfg->server && st->gen > 0)
+        if (cfg->server) {
             st->reply = 1;
+            if (st->gen == 0)
+                log_no_cursor(cfg, area);
+        }
         return 0;
     }
     d = decide_cursor(st->gen, st->peergen, gen, seen, st->updated, updated, cfg->address, from, cfg->server);
@@ -508,9 +561,28 @@ static int cmd_export(const Config *cfg, int force)
             lrp_file_free(&snap);
             return 1;
         }
+        /* This cursor is in the snapshot. The flag is cleared in
+         * memory now and written only after the file is queued, so a
+         * failed write leaves the previous reply on disk. An echo
+         * whose generation is still 0 never reaches this add, and its
+         * reply must survive a snapshot written for some other echo. */
+        sa->reply = 0;
     }
     if (snap.n == 0 && !force) {
-        log_msg("nothing to publish");
+        size_t waiting = 0;
+        for (i = 0; i < st.n; i++) {
+            if (st.area[i].reply && st.area[i].gen == 0)
+                waiting++;
+        }
+        /* The request was kept. Repeating the per-echo reason here
+         * would fill the log on every toss until the echo is read. */
+        if (waiting == 1)
+            log_msg("nothing to publish, 1 position request is still waiting for a cursor");
+        else if (waiting > 1)
+            log_msg("nothing to publish, %u position requests are still waiting for a cursor",
+                (unsigned)waiting);
+        else
+            log_msg("nothing to publish");
         state_free(&st);
         return 0;
     }
@@ -587,13 +659,11 @@ static int cmd_export(const Config *cfg, int force)
     }
     st.sendseq = seq;
     snprintf(st.queued, sizeof st.queued, "%s", name);
+    /* reply was cleared above for every echo whose cursor is in this
+     * file. A question that still has nothing to send stays set. */
     for (i = 0; i < st.n; i++) {
         if (st.area[i].ask)
             st.area[i].asked = 1;
-        /* Held areas were not part of this file. A reply on any other
-         * area was included, because every published cursor goes out. */
-        if (!st.area[i].hold)
-            st.area[i].reply = 0;
     }
     state_drop_unconfigured(&st, cfg);
     if (state_save(cfg->state, &st) != 0) {

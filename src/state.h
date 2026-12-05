@@ -41,10 +41,11 @@ typedef struct StArea {
      * asked means that request was already placed in a queued file. */
     int ask;
     int asked;
-    /* The peer asked for this cursor. The on-disk lastread may already
-     * match state (a server baseline, or a cursor published earlier),
-     * so export must still queue a snapshot. Cleared once that file
-     * is actually attached. */
+    /* The peer asked for this cursor. Set even when this side has no
+     * generation yet: the request file is deleted, and the point will
+     * not ask again. Export queues the cursor once a generation exists,
+     * including on a later sync. Cleared in the state file only after
+     * the snapshot that carries the cursor has been queued. */
     int reply;
 } StArea;
 

@@ -722,6 +722,150 @@ static uint32_t area_msgno(const char *base)
     return msgno;
 }
 
+/* 0 when the echo is in the state file. Does not create a record. */
+static int area_reply_gen(const char *state, const char *tag, int *reply, uint32_t *gen)
+{
+    State st;
+    size_t i;
+    int found = 0;
+    memset(&st, 0, sizeof st);
+    if (state_load(state, &st) != 0)
+        return -1;
+    for (i = 0; i < st.n; i++) {
+        if (str_icmp(st.area[i].tag, tag) != 0)
+            continue;
+        if (reply)
+            *reply = st.area[i].reply;
+        if (gen)
+            *gen = st.area[i].gen;
+        found = 1;
+        break;
+    }
+    state_free(&st);
+    return found ? 0 : -1;
+}
+
+/* A question is not a cursor. When the node's lastread cannot be named
+ * yet, the question is kept and answered by the later sync that can
+ * name it. When the lastread is already a message, the same sync
+ * answers and does not move GoldED. */
+static void test_ask_waits(void)
+{
+    Config cfg;
+    LrpFile file;
+    Sq sq;
+    const char *conf = "lrs-selftest/askwait/node.conf";
+    const char *state = "lrs-selftest/askwait/node.state";
+    const char *base = "lrs-selftest/askwait/one/echo";
+    const char *msg1 = "<1187509996@ddt.demos.su> 93d75b8f";
+    char path[LRP_PATH];
+    char *text;
+    int reply = 0;
+    uint32_t gen = 99;
+    mkdir_one("lrs-selftest");
+    mkdir_one("lrs-selftest/askwait");
+    mkdir_one("lrs-selftest/askwait/in");
+    mkdir_one("lrs-selftest/askwait/out");
+    mkdir_one("lrs-selftest/askwait/one");
+    remove(state);
+    remove("lrs-selftest/askwait/in/c0000001.lrs");
+    remove("lrs-selftest/askwait/out/s0000001.lrs");
+    remove("lrs-selftest/askwait/out/00cb038e.flo");
+    expect(build_base("lrs-selftest/askwait/one") == 0, "askwait base");
+    /* Slot 5 is what build_base writes, and it is not a message. */
+    expect(sq_open(&sq, base, 0, 0) == 0 && sq_read_lastread(&sq, &gen, NULL) == 0 && gen == 5,
+        "unreadable lastread starts at 5");
+    sq_close(&sq);
+    gen = 99;
+    expect(write_bytes(conf, (const unsigned char *)
+        "address 2:203/910\n"
+        "peer 2:203/910.1\n"
+        "server yes\n"
+        "inbound lrs-selftest/askwait/in\n"
+        "outbound lrs-selftest/askwait/out\n"
+        "state lrs-selftest/askwait/node.state\n"
+        "[areas]\n"
+        "echoarea ONE lrs-selftest/askwait/one/echo\n",
+        strlen("address 2:203/910\n"
+        "peer 2:203/910.1\n"
+        "server yes\n"
+        "inbound lrs-selftest/askwait/in\n"
+        "outbound lrs-selftest/askwait/out\n"
+        "state lrs-selftest/askwait/node.state\n"
+        "[areas]\n"
+        "echoarea ONE lrs-selftest/askwait/one/echo\n")) == 0, "askwait config");
+    memset(&file, 0, sizeof file);
+    snprintf(file.from, sizeof file.from, "%s", "2:203/910.1");
+    expect(add_echo(&file, "ONE", 0, 0, -1, 1, "-") == 0, "askwait question");
+    expect(write_snap("lrs-selftest/askwait/in/c0000001.lrs", &file) == 0, "askwait snap");
+    lrp_file_free(&file);
+    expect(config_load(conf, &cfg) == 0, "load askwait");
+    expect(cmd_sync(&cfg) == 0, "sync askwait");
+    config_free(&cfg);
+    expect(area_msgno(base) == 5, "question does not move lastread");
+    expect(area_reply_gen(state, "ONE", &reply, &gen) == 0 && reply == 1 && gen == 0,
+        "question is remembered without a generation");
+    expect(path_join(path, sizeof path, "lrs-selftest/askwait/out", "s0000001.lrs") == 0
+        && !path_exists(path), "no answer while the cursor has no MSGID");
+
+    expect(sq_open(&sq, base, 0, 0) == 0 && sq_write_lastread(&sq, 1) == 0, "seat a real message");
+    sq_close(&sq);
+    expect(config_load(conf, &cfg) == 0, "reload askwait");
+    expect(cmd_sync(&cfg) == 0, "sync the deferred answer");
+    config_free(&cfg);
+    expect(area_msgno(base) == 1, "deferred answer still does not move lastread");
+    expect(area_reply_gen(state, "ONE", &reply, &gen) == 0 && reply == 0 && gen == 1,
+        "deferred answer clears the question");
+    text = read_all(path, NULL);
+    expect(text && strstr(text, msg1) != NULL, "deferred answer names message 1");
+    free(text);
+
+    /* A question that arrives when the cursor can already be named is
+     * answered in that same run, and GoldED's lastread stays. */
+    remove("lrs-selftest/asknow/node.state");
+    remove("lrs-selftest/asknow/in/c0000001.lrs");
+    remove("lrs-selftest/asknow/out/s0000001.lrs");
+    remove("lrs-selftest/asknow/out/00cb038e.flo");
+    mkdir_one("lrs-selftest/asknow");
+    mkdir_one("lrs-selftest/asknow/in");
+    mkdir_one("lrs-selftest/asknow/out");
+    mkdir_one("lrs-selftest/asknow/one");
+    expect(build_base("lrs-selftest/asknow/one") == 0, "asknow base");
+    expect(sq_open(&sq, "lrs-selftest/asknow/one/echo", 0, 0) == 0
+        && sq_write_lastread(&sq, 1) == 0, "asknow lastread");
+    sq_close(&sq);
+    expect(write_bytes("lrs-selftest/asknow/node.conf", (const unsigned char *)
+        "address 2:203/910\n"
+        "peer 2:203/910.1\n"
+        "server yes\n"
+        "inbound lrs-selftest/asknow/in\n"
+        "outbound lrs-selftest/asknow/out\n"
+        "state lrs-selftest/asknow/node.state\n"
+        "[areas]\n"
+        "echoarea ONE lrs-selftest/asknow/one/echo\n",
+        strlen("address 2:203/910\n"
+        "peer 2:203/910.1\n"
+        "server yes\n"
+        "inbound lrs-selftest/asknow/in\n"
+        "outbound lrs-selftest/asknow/out\n"
+        "state lrs-selftest/asknow/node.state\n"
+        "[areas]\n"
+        "echoarea ONE lrs-selftest/asknow/one/echo\n")) == 0, "asknow config");
+    memset(&file, 0, sizeof file);
+    snprintf(file.from, sizeof file.from, "%s", "2:203/910.1");
+    expect(add_echo(&file, "ONE", 0, 0, -1, 1, "-") == 0, "asknow question");
+    expect(write_snap("lrs-selftest/asknow/in/c0000001.lrs", &file) == 0, "asknow snap");
+    lrp_file_free(&file);
+    expect(config_load("lrs-selftest/asknow/node.conf", &cfg) == 0, "load asknow");
+    expect(cmd_sync(&cfg) == 0, "sync asknow");
+    config_free(&cfg);
+    expect(area_msgno("lrs-selftest/asknow/one/echo") == 1, "ready question leaves lastread");
+    expect(path_join(path, sizeof path, "lrs-selftest/asknow/out", "s0000001.lrs") == 0, "asknow path");
+    text = read_all(path, NULL);
+    expect(text && strstr(text, msg1) != NULL, "ready question is answered at once");
+    free(text);
+}
+
 static void test_reask(void)
 {
     Config cfg;
@@ -884,6 +1028,7 @@ int selftest(void)
     test_jam();
     test_log();
     test_areas();
+    test_ask_waits();
     test_reask();
     if (g_fail) {
         fprintf(stderr, "selftest: %d failure%s\n", g_fail, g_fail == 1 ? "" : "s");

@@ -936,6 +936,12 @@ static int cmd_import(Config *cfg)
             lrp_file_free(&file);
             continue;
         }
+        /* Name the file before any echo in it is applied. The lines
+         * that follow are the result of this snapshot. Removal is
+         * logged later, once the file has been consumed. A skipped
+         * file is not announced here: the skip line already names it.
+         * The address is the one written in the file. */
+        log_msg("found snapshot %s (from %s)", names.item[i], file.from);
         for (a = 0; a < file.n; a++) {
             if (nc == cap) {
                 Cand *grown;

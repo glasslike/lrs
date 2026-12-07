@@ -76,8 +76,10 @@ static int flo_rewrite(const char *flo, const char *drop_name, const char *add_p
     char tmp[LRP_PATH + 8];
     char line[LRP_LINE];
     int saw = 0;
-    if (snprintf(tmp, sizeof tmp, "%s.tmp", flo) >= (int)sizeof tmp)
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", flo) >= (int)sizeof tmp) {
+        log_msg("cannot write %s", flo);
         return -1;
+    }
     in = fopen(flo, "rb");
     out = fopen(tmp, "wb");
     if (!out) {
@@ -87,6 +89,7 @@ static int flo_rewrite(const char *flo, const char *drop_name, const char *add_p
         return -1;
     }
     if (in) {
+        log_debug(1, "read %s", flo);
         while (fgets(line, sizeof line, in)) {
             char trimmed[LRP_LINE];
             if (strchr(line, '\n') == NULL && !feof(in)) {
@@ -106,12 +109,14 @@ static int flo_rewrite(const char *flo, const char *drop_name, const char *add_p
                 fclose(in);
                 fclose(out);
                 remove(tmp);
+                log_msg("cannot write %s", flo);
                 return -1;
             }
             if (line[0] && line[strlen(line) - 1] != '\n' && fputc('\n', out) == EOF) {
                 fclose(in);
                 fclose(out);
                 remove(tmp);
+                log_msg("cannot write %s", flo);
                 return -1;
             }
         }
@@ -127,6 +132,7 @@ static int flo_rewrite(const char *flo, const char *drop_name, const char *add_p
     if (add_path && !saw && fprintf(out, "^%s\n", add_path) < 0) {
         fclose(out);
         remove(tmp);
+        log_msg("cannot write %s", flo);
         return -1;
     }
     /* Same rule as write_atomic: the previous flow file stays if the
@@ -134,23 +140,28 @@ static int flo_rewrite(const char *flo, const char *drop_name, const char *add_p
     if (file_sync(out) != 0) {
         fclose(out);
         remove(tmp);
+        log_msg("cannot write %s", flo);
         return -1;
     }
     if (fclose(out) != 0) {
         remove(tmp);
+        log_msg("cannot write %s", flo);
         return -1;
     }
 #ifdef _WIN32
     if (!MoveFileExA(tmp, flo, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         remove(tmp);
+        log_msg("cannot write %s", flo);
         return -1;
     }
 #else
     if (rename(tmp, flo) != 0) {
         remove(tmp);
+        log_msg("cannot write %s", flo);
         return -1;
     }
 #endif
+    log_debug(1, "wrote %s", flo);
     return 0;
 }
 
@@ -413,6 +424,16 @@ static int add_listed(LrpFile *snap, const char *tag)
  * an echo and the server has to see the new list. */
 static void state_drop_unconfigured(State *st, const Config *cfg);
 
+/* Import writes the state and export reads that file back. Both
+ * report the same fact: the file was missing, or how many areas it held. */
+static void log_state_file(const char *path, const State *st)
+{
+    if (!path_exists(path))
+        log_debug(1, "state %s: no file", path);
+    else
+        log_debug(1, "state %s: %u areas", path, (unsigned)st->n);
+}
+
 static int cmd_export(const Config *cfg, int force)
 {
     State st;
@@ -425,6 +446,7 @@ static int cmd_export(const Config *cfg, int force)
     uint32_t seq;
     if (state_load(cfg->state, &st) != 0)
         return 1;
+    log_state_file(cfg->state, &st);
     memset(&snap, 0, sizeof snap);
     snprintf(snap.from, sizeof snap.from, "%s", cfg->address);
     for (i = 0; i < cfg->n; i++) {
@@ -622,6 +644,8 @@ static int cmd_export(const Config *cfg, int force)
         state_free(&st);
         return 1;
     }
+    if (cfg->bsy[0])
+        log_debug(1, "%s: %s", cfg->bsy, bsy_held(cfg) ? "found" : "no file");
     if (bsy_held(cfg)) {
         log_msg("link is busy, leave the queued file alone");
         free(text);
@@ -644,9 +668,11 @@ static int cmd_export(const Config *cfg, int force)
         state_free(&st);
         return 1;
     }
+    log_debug(1, "wrote %s", full);
     free(text);
     if (flo_rewrite(cfg->flo, st.queued, full) != 0) {
         remove(full);
+        log_debug(1, "removed unsent %s", full);
         state_free(&st);
         return 1;
     }
@@ -654,8 +680,12 @@ static int cmd_export(const Config *cfg, int force)
      * delete it as "the previous snapshot" in that case. */
     if (st.queued[0] && strcmp(st.queued, name) != 0) {
         char oldp[LRP_PATH];
-        if (path_join(oldp, sizeof oldp, cfg->outbound, st.queued) == 0)
-            remove(oldp);
+        if (path_join(oldp, sizeof oldp, cfg->outbound, st.queued) == 0) {
+            if (remove(oldp) == 0)
+                log_debug(1, "removed previous %s", oldp);
+            else if (path_exists(oldp))
+                log_msg("cannot remove %s", oldp);
+        }
     }
     st.sendseq = seq;
     snprintf(st.queued, sizeof st.queued, "%s", name);
@@ -794,6 +824,7 @@ static int baseline_server(const Config *cfg, State *st)
         }
         if (base_read_lastread(&base, &msgno, &mtime) != 0) {
             base_close(&base);
+            log_msg("%s: cannot read lastread", cfg->area[i].tag);
             return -1;
         }
         msgid[0] = '\0';
@@ -890,6 +921,7 @@ static int cmd_import(Config *cfg)
     memset(&names, 0, sizeof names);
     if (state_load(cfg->state, &st) != 0)
         return 1;
+    log_state_file(cfg->state, &st);
     /* The point records every base it has and marks it ask. cmd_sync
      * then exports, which queues the position request in the same run.
      * The node does not scan: a new echo reaches its config only inside
@@ -913,6 +945,7 @@ static int cmd_import(Config *cfg)
         state_free(&st);
         return 1;
     }
+    log_debug(1, "read %s, %u names", cfg->inbound, (unsigned)names.n);
     for (i = 0; i < names.n; i++) {
         char full[LRP_PATH];
         char *text;
@@ -922,9 +955,15 @@ static int cmd_import(Config *cfg)
             continue;
         if (path_join(full, sizeof full, cfg->inbound, names.item[i]) != 0)
             continue;
-        text = read_all(full, NULL);
-        if (!text)
-            continue;
+        {
+            size_t bytes = 0;
+            text = read_all(full, &bytes);
+            if (!text) {
+                log_msg("cannot read %s", full);
+                continue;
+            }
+            log_debug(1, "read %s, %u bytes", full, (unsigned)bytes);
+        }
         if (lrp_file_parse(text, &file) != 0) {
             log_msg("skip %s (not an LRP snapshot)", names.item[i]);
             free(text);
@@ -1011,9 +1050,35 @@ static int cmd_import(Config *cfg)
                 bi = k;
             }
         }
-        if (path_join(full, sizeof full, cfg->inbound, accepted[bi]) != 0
-            || (text = read_all(full, NULL)) == NULL
-            || lrp_file_parse(text, &member) != 0) {
+        if (path_join(full, sizeof full, cfg->inbound, accepted[bi]) != 0) {
+            log_msg("cannot read subscription list");
+            lrp_file_free(&member);
+            free(cands);
+            for (i = 0; i < na; i++)
+                free(accepted[i]);
+            free(accepted);
+            strlist_free(&names);
+            state_free(&st);
+            return 1;
+        }
+        {
+            size_t bytes = 0;
+            text = read_all(full, &bytes);
+            if (!text) {
+                log_msg("cannot read %s", full);
+                lrp_file_free(&member);
+                free(cands);
+                for (i = 0; i < na; i++)
+                    free(accepted[i]);
+                free(accepted);
+                strlist_free(&names);
+                state_free(&st);
+                return 1;
+            }
+            log_debug(1, "read %s, %u bytes", full, (unsigned)bytes);
+        }
+        if (lrp_file_parse(text, &member) != 0) {
+            log_msg("skip %s (not an LRP snapshot)", accepted[bi]);
             free(text);
             lrp_file_free(&member);
             free(cands);
@@ -1026,6 +1091,7 @@ static int cmd_import(Config *cfg)
         }
         free(text);
         have_member = 1;
+        log_debug(1, "subscription list %s", full);
         i = 0;
         while (i < cfg->n) {
             int keep = 0;
@@ -1214,11 +1280,12 @@ static int cmd_import(Config *cfg)
     }
     for (k = 0; k < na; k++) {
         char full[LRP_PATH];
-        if (path_join(full, sizeof full, cfg->inbound, accepted[k]) == 0) {
-            if (remove(full) == 0)
-                log_msg("removed %s", accepted[k]);
-            else
-                log_msg("cannot remove %s", accepted[k]);
+        if (path_join(full, sizeof full, cfg->inbound, accepted[k]) != 0) {
+            log_msg("cannot remove %s", accepted[k]);
+        } else if (remove(full) == 0) {
+            log_msg("removed %s", accepted[k]);
+        } else {
+            log_msg("cannot remove %s", accepted[k]);
         }
         free(accepted[k]);
     }
@@ -1311,12 +1378,14 @@ int cmd_show(const Config *cfg)
         int64_t date = -1;
         if (base_open(&base, cfg->area[i].path, cfg->squishuser, cfg->jamuser, 0) != 0)
             continue;
-        base_read_lastread(&base, &msgno, NULL);
+        if (base_read_lastread(&base, &msgno, NULL) != 0)
+            log_debug(1, "%s: cannot read lastread", cfg->area[i].tag);
         msgid[0] = '\0';
         if (base_msgid_of(&base, msgno, msgid, sizeof msgid, &date) != 0)
             snprintf(msgid, sizeof msgid, "(no MSGID)");
         base_close(&base);
         printf("%s  msg %u  %s\n", cfg->area[i].tag, msgno, msgid);
+        log_debug(1, "%s  msg %u  %s", cfg->area[i].tag, msgno, msgid);
     }
     return 0;
 }

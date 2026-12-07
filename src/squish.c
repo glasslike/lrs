@@ -32,7 +32,10 @@ static const char *sq_ext(const char *base, const char *ext, char *dst, size_t c
 
 int sq_open(Sq *sq, const char *base, int user, int exclusive)
 {
-    char path[LRP_PATH];
+    char sqi_path[LRP_PATH];
+    char sqd_path[LRP_PATH];
+    int sqi_exists;
+    int sqd_exists;
     memset(sq, 0, sizeof *sq);
     if (!base || user < 0 || user > 1000000)
         return -1;
@@ -41,38 +44,40 @@ int sq_open(Sq *sq, const char *base, int user, int exclusive)
     strcpy(sq->base, base);
     sq->user = user;
     sq->exclusive = exclusive;
-    if (!sq_ext(base, ".sqi", path, sizeof path))
+    if (!sq_ext(base, ".sqi", sqi_path, sizeof sqi_path)
+        || !sq_ext(base, ".sqd", sqd_path, sizeof sqd_path))
         return -1;
     /* Absent files are a removed echo, not a failure of this run.
      * The caller skips the area. A file that exists but cannot be
-     * opened is still reported. */
-    if (!path_exists(path))
+     * opened is still reported. Both names are logged together so a
+     * pair that is only half there shows which half is missing. */
+    sqi_exists = path_exists(sqi_path);
+    sqd_exists = path_exists(sqd_path);
+    if (!sqi_exists || !sqd_exists) {
+        log_debug(1, "%s: %s, %s: %s",
+            sqi_path, sqi_exists ? "found" : "no file",
+            sqd_path, sqd_exists ? "found" : "no file");
         return 2;
-    sq->sqi = fopen(path, "rb");
+    }
+    sq->sqi = fopen(sqi_path, "rb");
     if (!sq->sqi) {
-        log_msg("cannot open %s", path);
+        log_msg("cannot open %s", sqi_path);
         return -1;
-    }
-    if (!sq_ext(base, ".sqd", path, sizeof path)) {
-        sq_close(sq);
-        return -1;
-    }
-    if (!path_exists(path)) {
-        sq_close(sq);
-        return 2;
     }
 #ifdef _WIN32
     {
-        HANDLE h = CreateFileA(path, GENERIC_READ,
+        HANDLE h = CreateFileA(sqd_path, GENERIC_READ,
             exclusive ? 0 : FILE_SHARE_READ | FILE_SHARE_WRITE,
             NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
         int fd;
         if (h == INVALID_HANDLE_VALUE) {
             DWORD e = GetLastError();
             sq_close(sq);
-            if (exclusive && e == ERROR_SHARING_VIOLATION)
+            if (exclusive && e == ERROR_SHARING_VIOLATION) {
+                log_debug(1, "%s: busy", sqd_path);
                 return 1;
-            log_msg("cannot open %s", path);
+            }
+            log_msg("cannot open %s", sqd_path);
             return -1;
         }
         fd = _open_osfhandle((intptr_t)h, _O_RDONLY);
@@ -90,10 +95,10 @@ int sq_open(Sq *sq, const char *base, int user, int exclusive)
         /* _fdopen owns the handle from here. */
     }
 #else
-    sq->sqd = fopen(path, "rb");
+    sq->sqd = fopen(sqd_path, "rb");
     if (!sq->sqd) {
         sq_close(sq);
-        log_msg("cannot open %s", path);
+        log_msg("cannot open %s", sqd_path);
         return -1;
     }
     if (exclusive) {
@@ -102,10 +107,12 @@ int sq_open(Sq *sq, const char *base, int user, int exclusive)
         int fd = fileno(sq->sqd);
         if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
             sq_close(sq);
+            log_debug(1, "%s: busy", sqd_path);
             return 1;
         }
     }
 #endif
+    log_debug(1, "opened %s, %s", sqi_path, sqd_path);
     return 0;
 }
 
@@ -126,6 +133,83 @@ static int sql_path(const Sq *sq, char *dst, size_t cap)
     return sq_ext(sq->base, ".sql", dst, cap) ? 0 : -1;
 }
 
+/* One line for the whole .sql. The star marks the slot this Sq was
+ * opened with, which is the squishuser lrs will return. A missing or
+ * short file is still reported: that read comes back as message 0. */
+static void sq_debug_slots(const Sq *sq, const char *path)
+{
+    FILE *fp;
+    unsigned char b[4];
+    char line[LRP_LINE];
+    size_t used;
+    long sz;
+    int slot;
+    int fit;
+    int n;
+    if (!log_debug_enabled(1))
+        return;
+    fp = fopen(path, "rb");
+    if (!fp) {
+        log_debug(1, "%s: no file, lastread read as 0", path);
+        return;
+    }
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        return;
+    }
+    sz = ftell(fp);
+    if (sz < 0) {
+        fclose(fp);
+        return;
+    }
+    if (sz < 4) {
+        fclose(fp);
+        log_debug(1, "%s: %ld bytes, shorter than one slot, lastread read as 0", path, sz);
+        return;
+    }
+    if (fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        return;
+    }
+    n = snprintf(line, sizeof line, "%s:", path);
+    if (n < 0 || (size_t)n >= sizeof line) {
+        fclose(fp);
+        return;
+    }
+    used = (size_t)n;
+    slot = 0;
+    fit = 1;
+    while (fread(b, 1, 4, fp) == 4) {
+        char piece[80];
+        uint32_t v = rd_u32(b);
+        int pn = snprintf(piece, sizeof piece, "%s slot %d, lastread %u%s",
+            slot ? "," : "", slot, v, slot == sq->user ? " *" : "");
+        if (pn < 0)
+            break;
+        if (used + (size_t)pn + 8 >= sizeof line) {
+            fit = 0;
+            break;
+        }
+        memcpy(line + used, piece, (size_t)pn);
+        used += (size_t)pn;
+        line[used] = '\0';
+        slot++;
+    }
+    fclose(fp);
+    if (!fit && used + 5 < sizeof line) {
+        memcpy(line + used, " ...", 5);
+        used += 4;
+    }
+    if (sq->user >= slot) {
+        char tail[80];
+        int tn = snprintf(tail, sizeof tail,
+            "; selected slot %d is past the end, read as 0", sq->user);
+        if (tn > 0 && used + (size_t)tn < sizeof line)
+            memcpy(line + used, tail, (size_t)tn + 1);
+    }
+    log_debug(1, "%s", line);
+}
+
 int sq_read_lastread(Sq *sq, uint32_t *msgno, int64_t *mtime)
 {
     char path[LRP_PATH];
@@ -134,6 +218,7 @@ int sq_read_lastread(Sq *sq, uint32_t *msgno, int64_t *mtime)
     long need;
     if (sql_path(sq, path, sizeof path) != 0)
         return -1;
+    sq_debug_slots(sq, path);
     /* One slot is 4 bytes. A wild squishuser must not wrap the seek. */
     if (sq->user < 0 || sq->user > 1000000)
         return -1;
@@ -210,6 +295,7 @@ int sq_write_lastread(Sq *sq, uint32_t msgno)
     }
     if (fclose(fp) != 0)
         return -1;
+    log_debug(1, "wrote %s, slot %d, lastread %u", path, sq->user, msgno);
     return 0;
 }
 
@@ -320,6 +406,17 @@ static int index_prepare(Sq *sq)
     }
     sq->nmsg = num;
     sq->indexed = 1;
+    /* Once per open. Later msgid lookups reuse this count and do not
+     * read the index or the area header again. */
+    {
+        char sqi_path[LRP_PATH];
+        char sqd_path[LRP_PATH];
+        if (sq_ext(sq->base, ".sqi", sqi_path, sizeof sqi_path)
+            && sq_ext(sq->base, ".sqd", sqd_path, sizeof sqd_path))
+            log_debug(1, "read %s, %llu bytes, %u messages; %s header %s",
+                sqi_path, (unsigned long long)sz, (unsigned)num, sqd_path,
+                trust ? "read" : "not used");
+    }
     return 0;
 }
 

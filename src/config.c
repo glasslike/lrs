@@ -90,7 +90,8 @@ int config_has_area(const Config *cfg, const char *tag)
  * choice: return 2 and leave the echo unconfigured. */
 static int find_base(const char *dir, const char *tag, char *base, size_t cap)
 {
-    char path[LRP_PATH];
+    char sqd[LRP_PATH];
+    char jhr[LRP_PATH];
     StrList names;
     size_t i;
     int saw_sq = 0;
@@ -101,20 +102,25 @@ static int find_base(const char *dir, const char *tag, char *base, size_t cap)
         return -1;
     if (path_join(base, cap, dir, tag) != 0)
         return -1;
-    if (snprintf(path, sizeof path, "%s.sqd", base) >= (int)sizeof path)
+    if (snprintf(sqd, sizeof sqd, "%s.sqd", base) >= (int)sizeof sqd)
         return -1;
-    saw_sq = path_exists(path);
-    if (snprintf(path, sizeof path, "%s.jhr", base) >= (int)sizeof path)
+    if (snprintf(jhr, sizeof jhr, "%s.jhr", base) >= (int)sizeof jhr)
         return -1;
-    saw_jam = path_exists(path);
-    if (saw_sq && saw_jam)
-        return 2;
-    if (saw_sq || saw_jam)
-        return 0;
+    saw_sq = path_exists(sqd);
+    saw_jam = path_exists(jhr);
+    /* Adoption accepts either file. Both results are logged, including
+     * a JAM base whose .sqd is absent. */
+    if (saw_sq || saw_jam) {
+        log_debug(1, "%s: %s, %s: %s",
+            sqd, saw_sq ? "found" : "no file",
+            jhr, saw_jam ? "found" : "no file");
+        return (saw_sq && saw_jam) ? 2 : 0;
+    }
     memset(&names, 0, sizeof names);
     stem_sq[0] = '\0';
     stem_jam[0] = '\0';
     if (dir_list(dir, &names) != 0) {
+        log_debug(1, "%s: no file, %s: no file", sqd, jhr);
         strlist_free(&names);
         return -1;
     }
@@ -134,12 +140,21 @@ static int find_base(const char *dir, const char *tag, char *base, size_t cap)
         }
     }
     strlist_free(&names);
-    if (saw_sq && saw_jam)
+    /* The exact names missed. saw_sq here means a different case of
+     * the same tag was found by the scan. */
+    if (saw_sq && saw_jam) {
+        log_debug(1, "%s: no file, %s: no file, found %s.sqd and %s.jhr",
+            sqd, jhr, stem_sq, stem_jam);
         return 2;
-    if (!saw_sq && !saw_jam)
+    }
+    if (!saw_sq && !saw_jam) {
+        log_debug(1, "%s: no file, %s: no file", sqd, jhr);
         return 1;
+    }
     if (path_join(base, cap, dir, saw_jam ? stem_jam : stem_sq) != 0)
         return -1;
+    log_debug(1, "%s: no file, %s: no file, found %s.%s",
+        sqd, jhr, base, saw_sq ? "sqd" : "jhr");
     return 0;
 }
 
@@ -433,6 +448,7 @@ int config_forget_area(Config *cfg, const char *tag)
     free(rows);
     if (rc != 0)
         return -1;
+    log_debug(1, "rewrote config %s", cfg->file);
     w = 0;
     for (i = 0; i < cfg->n; i++) {
         if (str_icmp(cfg->area[i].tag, tag) == 0)
@@ -494,6 +510,7 @@ int config_adopt_area(Config *cfg, const char *tag)
         log_msg("cannot append %s to %s", line, cfg->file);
         return -1;
     }
+    log_debug(1, "appended to config %s", cfg->file);
     if (add_area(cfg, tag, base) != 0)
         return -1;
     log_msg("added %s", line);
@@ -512,6 +529,7 @@ int config_discover(Config *cfg)
         strlist_free(&names);
         return -1;
     }
+    log_debug(1, "read %s, %u names", cfg->echodir, (unsigned)names.n);
     for (i = 0; i < names.n; i++) {
         char stem[LRP_TAG];
         int rc;
@@ -610,6 +628,13 @@ int config_load(const char *path, Config *cfg)
         str_trim(line);
         if (line[0] == '\0' || line[0] == '#')
             continue;
+        /* A bare debuglog is the same as "yes": every debug line, now
+         * and any level added later up to LRS_DEBUG_MAX. A value is
+         * parsed below. */
+        if (strcmp(line, "debuglog") == 0) {
+            cfg->debuglog = LRS_DEBUG_MAX;
+            continue;
+        }
         /* Section header. It has no value: the echoarea lines that
          * follow it are the block lrs rewrites. "areas" is the previous
          * spelling and still loads. */
@@ -655,6 +680,27 @@ int config_load(const char *path, Config *cfg)
         /* Optional. Absent or empty: no log file is opened. */
         else if (strcmp(line, "log") == 0)
             snprintf(cfg->log, sizeof cfg->log, "%s", val);
+        /* yes/on is the ceiling, so it stays "every debug line" when a
+         * higher level is added. no/off is 0. A number is that threshold
+         * and nothing above it. */
+        else if (strcmp(line, "debuglog") == 0) {
+            char *end = NULL;
+            long level;
+            if (str_icmp(val, "yes") == 0 || str_icmp(val, "on") == 0)
+                cfg->debuglog = LRS_DEBUG_MAX;
+            else if (str_icmp(val, "no") == 0 || str_icmp(val, "off") == 0)
+                cfg->debuglog = 0;
+            else {
+                level = strtol(val, &end, 10);
+                if (end == val || (end && *end != '\0') || level < 0 || level > LRS_DEBUG_MAX) {
+                    log_msg("%s:%d: debuglog must be yes, no, or 0..%d", path, lineno, LRS_DEBUG_MAX);
+                    fclose(fp);
+                    config_free(cfg);
+                    return -1;
+                }
+                cfg->debuglog = (int)level;
+            }
+        }
         else if (strcmp(line, "server") == 0) {
             if (str_icmp(val, "yes") == 0 || strcmp(val, "1") == 0)
                 cfg->server = 1;

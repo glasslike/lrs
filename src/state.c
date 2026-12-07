@@ -243,14 +243,17 @@ int state_load(const char *path, State *st)
     if (!path || !path_exists(path))
         return 0;
     text = read_all(path, NULL);
-    if (!text)
+    if (!text) {
+        log_msg("cannot read %s", path);
         return -1;
+    }
     p = text;
     while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
         p++;
     c = (unsigned char)*p;
     if (c != '{') {
         free(text);
+        log_msg("cannot read %s", path);
         return -1;
     }
     rc = state_load_json(text, st);
@@ -258,6 +261,7 @@ int state_load(const char *path, State *st)
     if (rc != 0) {
         state_free(st);
         memset(st, 0, sizeof *st);
+        log_msg("cannot read %s", path);
     }
     return rc;
 }
@@ -329,6 +333,8 @@ int state_save(const char *path, const State *st)
     text = jbuf_take(&b);
     rc = write_atomic(path, text);
     free(text);
+    if (rc == 0)
+        log_debug(1, "wrote state %s, %u areas", path, (unsigned)st->n);
     return rc;
 fail:
     jbuf_free(&b);

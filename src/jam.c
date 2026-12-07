@@ -98,8 +98,16 @@ int jam_open(Jam *jam, const char *base, const char *user, int exclusive)
     if (with_ext(jhr, sizeof jhr, base, ".jhr") != 0
         || with_ext(jdx, sizeof jdx, base, ".jdx") != 0)
         return -1;
-    if (!path_exists(jhr) || !path_exists(jdx))
-        return 2;
+    {
+        int jhr_ok = path_exists(jhr);
+        int jdx_ok = path_exists(jdx);
+        if (!jhr_ok || !jdx_ok) {
+            log_debug(1, "%s: %s, %s: %s",
+                jhr, jhr_ok ? "found" : "no file",
+                jdx, jdx_ok ? "found" : "no file");
+            return 2;
+        }
+    }
 #ifdef _WIN32
     {
         HANDLE h = CreateFileA(jhr, GENERIC_READ,
@@ -108,8 +116,10 @@ int jam_open(Jam *jam, const char *base, const char *user, int exclusive)
         int fd;
         if (h == INVALID_HANDLE_VALUE) {
             DWORD e = GetLastError();
-            if (exclusive && e == ERROR_SHARING_VIOLATION)
+            if (exclusive && e == ERROR_SHARING_VIOLATION) {
+                log_debug(1, "%s: busy", jhr);
                 return 1;
+            }
             log_msg("cannot open %s", jhr);
             return -1;
         }
@@ -134,6 +144,7 @@ int jam_open(Jam *jam, const char *base, const char *user, int exclusive)
         int fd = fileno(jam->jhr);
         if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
             jam_close(jam);
+            log_debug(1, "%s: busy", jhr);
             return 1;
         }
     }
@@ -144,6 +155,7 @@ int jam_open(Jam *jam, const char *base, const char *user, int exclusive)
         jam_close(jam);
         return -1;
     }
+    log_debug(1, "opened %s, %s", jhr, jdx);
     return 0;
 }
 
@@ -157,6 +169,81 @@ void jam_close(Jam *jam)
         fclose(jam->jdx);
     jam->jhr = NULL;
     jam->jdx = NULL;
+}
+
+/* One line for the whole .jlr. Live records only: a deleted slot
+ * (both words 0xffffffff) is not a user. The star marks the record
+ * this Jam was opened with, which is the lastread lrs will return. */
+static void jam_debug_jlr(const Jam *jam)
+{
+    char path[LRP_PATH];
+    FILE *fp;
+    unsigned char b[JAM_LAST];
+    char line[LRP_LINE];
+    size_t used;
+    int recno;
+    int fit;
+    int n;
+    int64_t at;
+    if (!log_debug_enabled(1) || !jam)
+        return;
+    if (with_ext(path, sizeof path, jam->base, ".jlr") != 0)
+        return;
+    fp = fopen(path, "rb");
+    if (!fp) {
+        log_debug(1, "%s: no file, lastread read as 0", path);
+        return;
+    }
+    n = snprintf(line, sizeof line, "%s:", path);
+    if (n < 0 || (size_t)n >= sizeof line) {
+        fclose(fp);
+        return;
+    }
+    used = (size_t)n;
+    recno = 0;
+    fit = 1;
+    at = 0;
+    while (fread(b, 1, JAM_LAST, fp) == JAM_LAST) {
+        char piece[80];
+        int pn;
+        uint32_t crc = rd_u32(b);
+        uint32_t id = rd_u32(b + 4);
+        uint32_t v;
+        if (crc == 0xffffffffu && id == 0xffffffffu) {
+            at += JAM_LAST;
+            continue;
+        }
+        v = rd_u32(b + 8);
+        pn = snprintf(piece, sizeof piece, "%s record %d, lastread %u%s",
+            recno ? "," : "", recno, v, at == jam->lr_at ? " *" : "");
+        if (pn < 0)
+            break;
+        if (used + (size_t)pn + 64 >= sizeof line) {
+            fit = 0;
+            break;
+        }
+        memcpy(line + used, piece, (size_t)pn);
+        used += (size_t)pn;
+        line[used] = '\0';
+        recno++;
+        at += JAM_LAST;
+    }
+    fclose(fp);
+    if (!fit && used + 5 < sizeof line) {
+        memcpy(line + used, " ...", 5);
+        used += 4;
+    }
+    if (recno == 0) {
+        log_debug(1, "%s: no record, lastread read as 0", path);
+        return;
+    }
+    if (jam->lr_at < 0 && used + 48 < sizeof line) {
+        char tail[64];
+        int tn = snprintf(tail, sizeof tail, "; no record for this user, lastread read as 0");
+        if (tn > 0 && used + (size_t)tn < sizeof line)
+            memcpy(line + used, tail, (size_t)tn + 1);
+    }
+    log_debug(1, "%s", line);
 }
 
 /* Read the 1024-byte area header and remember which .jlr record is
@@ -194,6 +281,16 @@ static int jam_prepare(Jam *jam)
     if (slots > 0xffffffffull - jam->base_msg)
         slots = 0xffffffffull - jam->base_msg;
     jam->nidx = (uint32_t)slots;
+    /* Once per open, same grain as the Squish index: the header and
+     * the index length, not every message that is looked up later. */
+    {
+        char jdx_path[LRP_PATH];
+        char jhr_path[LRP_PATH];
+        if (with_ext(jdx_path, sizeof jdx_path, jam->base, ".jdx") == 0
+            && with_ext(jhr_path, sizeof jhr_path, jam->base, ".jhr") == 0)
+            log_debug(1, "read %s, %llu bytes, %u messages; %s header read",
+                jdx_path, (unsigned long long)sz, (unsigned)jam->nidx, jhr_path);
+    }
     if (jam->user[0]) {
         want = jam_user_crc(jam->user);
         alt = ~want;
@@ -227,6 +324,7 @@ static int jam_prepare(Jam *jam)
     }
     if (!jam->user[0] && live > 1) {
         log_msg("%s: several JAM users, set jamuser", jam->base);
+        jam_debug_jlr(jam);
         return -2;
     }
     jam->lr_live = live;
@@ -244,18 +342,20 @@ int jam_read_lastread(Jam *jam, uint32_t *msgno, int64_t *mtime)
         if (prep != 0)
             return prep;
     }
+    if (with_ext(path, sizeof path, jam->base, ".jlr") != 0)
+        return -1;
     if (mtime) {
         *mtime = 0;
-        if (with_ext(path, sizeof path, jam->base, ".jlr") == 0)
-            path_mtime(path, mtime);
+        path_mtime(path, mtime);
     }
+    /* No record for the configured user. A missing file is the same
+     * result the caller sees: message 0, and the base is not written. */
     if (jam->lr_at < 0) {
         if (msgno)
             *msgno = 0;
+        jam_debug_jlr(jam);
         return 0;
     }
-    if (with_ext(path, sizeof path, jam->base, ".jlr") != 0)
-        return -1;
     fp = fopen(path, "rb");
     if (!fp)
         return -1;
@@ -267,6 +367,7 @@ int jam_read_lastread(Jam *jam, uint32_t *msgno, int64_t *mtime)
     jam->lr_high = rd_u32(rec + 12);
     if (msgno)
         *msgno = rd_u32(rec + 8);
+    jam_debug_jlr(jam);
     return 0;
 }
 
@@ -319,6 +420,7 @@ int jam_write_lastread(Jam *jam, uint32_t msgno)
             jam->lr_at = -1;
             return -1;
         }
+        log_debug(1, "wrote %s, lastread %u", path, msgno);
         return 0;
     }
     /* Four bytes in the middle of the record. UserCRC, UserID and
@@ -339,6 +441,7 @@ int jam_write_lastread(Jam *jam, uint32_t msgno)
     }
     if (fclose(fp) != 0)
         return -1;
+    log_debug(1, "wrote %s, lastread %u", path, msgno);
     return 0;
 }
 

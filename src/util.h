@@ -21,6 +21,23 @@
 
 void log_msg(const char *fmt, ...);
 
+/* Highest debug level a line may use. "debuglog yes" stores this, so
+ * the word keeps meaning every debug line when a new level is added.
+ * A new log_debug call must use a level from 1 through this ceiling.
+ * Level 1 is one run's file operations. Higher levels are for detail
+ * that would bury that. */
+#define LRS_DEBUG_MAX 9
+
+/* Verbosity threshold. 0, the start-up value, writes no debug line.
+ * A line is written only when its own level is between 1 and this
+ * threshold, inclusive. */
+void log_set_level(int level);
+int log_debug_enabled(int level);
+
+/* Same destination as log_msg, prefixed with "debug: ". "level" is the
+ * line's own verbosity, not the configured threshold. */
+void log_debug(int level, const char *fmt, ...);
+
 /*
  * Append log_msg lines to a file as well as stderr. The file line is
  * stamped with local time so a cron run can be read later; stderr keeps

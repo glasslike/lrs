@@ -12,6 +12,20 @@ static int ext_exists(const char *stem, const char *ext)
     return path_exists(path);
 }
 
+/* The presence check and the later open are separate steps. Each one
+ * records both pairs, so a JAM base is not reported as a missing
+ * Squish base. .sql and .jlr are not part of either pair; their reads
+ * are logged when lastread is loaded. */
+static void log_base_probe(const char *stem, int sqd, int sqi, int jhr, int jdx)
+{
+    const char *s = stem ? stem : "";
+    log_debug(1, "%s.sqd: %s, %s.sqi: %s, %s.jhr: %s, %s.jdx: %s",
+        s, sqd ? "found" : "no file",
+        s, sqi ? "found" : "no file",
+        s, jhr ? "found" : "no file",
+        s, jdx ? "found" : "no file");
+}
+
 int base_present(const char *stem)
 {
     char dir[LRP_PATH];
@@ -22,8 +36,15 @@ int base_present(const char *stem)
     int jam;
     if (!stem || !stem[0])
         return -1;
-    squish = ext_exists(stem, ".sqd") && ext_exists(stem, ".sqi");
-    jam = ext_exists(stem, ".jhr") && ext_exists(stem, ".jdx");
+    {
+        int sqd = ext_exists(stem, ".sqd");
+        int sqi = ext_exists(stem, ".sqi");
+        int jhr = ext_exists(stem, ".jhr");
+        int jdx = ext_exists(stem, ".jdx");
+        squish = sqd && sqi;
+        jam = jhr && jdx;
+        log_base_probe(stem, sqd, sqi, jhr, jdx);
+    }
     if (squish || jam)
         return 1;
     for (s = stem; *s; s++) {
@@ -37,8 +58,12 @@ int base_present(const char *stem)
         return -1;
     memcpy(dir, stem, n);
     dir[n] = '\0';
-    if (!path_exists(dir))
+    /* The files are absent, but so is the folder. The caller keeps the
+     * area: the path may be a drive that is not mounted. */
+    if (!path_exists(dir)) {
+        log_debug(1, "%s: directory missing", dir);
         return -1;
+    }
     return 0;
 }
 
@@ -48,8 +73,15 @@ int base_open(Base *b, const char *stem, int squishuser, const char *jamuser,
     int squish;
     int jam;
     memset(b, 0, sizeof *b);
-    squish = ext_exists(stem, ".sqd") && ext_exists(stem, ".sqi");
-    jam = ext_exists(stem, ".jhr") && ext_exists(stem, ".jdx");
+    {
+        int sqd = ext_exists(stem, ".sqd");
+        int sqi = ext_exists(stem, ".sqi");
+        int jhr = ext_exists(stem, ".jhr");
+        int jdx = ext_exists(stem, ".jdx");
+        squish = sqd && sqi;
+        jam = jhr && jdx;
+        log_base_probe(stem, sqd, sqi, jhr, jdx);
+    }
     if (squish && jam) {
         log_msg("%s: both Squish and JAM bases, not used", stem ? stem : "");
         return -1;

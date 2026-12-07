@@ -21,6 +21,9 @@
  * this does not need a lock of its own. The mailer and GoldED never
  * read it. */
 static FILE *log_fp;
+/* Configured verbosity. 0 writes nothing. A debug line is written when
+ * its level is at least 1 and no greater than this. */
+static int log_level;
 
 void log_open(const char *path)
 {
@@ -43,6 +46,32 @@ void log_close(void)
         return;
     fclose(log_fp);
     log_fp = NULL;
+}
+
+void log_set_level(int level)
+{
+    log_level = level > 0 ? level : 0;
+}
+
+int log_debug_enabled(int level)
+{
+    return level >= 1 && log_level >= level;
+}
+
+void log_debug(int level, const char *fmt, ...)
+{
+    char body[LRP_LINE];
+    va_list ap;
+    int n;
+
+    if (!log_debug_enabled(level) || !fmt)
+        return;
+    va_start(ap, fmt);
+    n = vsnprintf(body, sizeof body, fmt, ap);
+    va_end(ap);
+    if (n < 0)
+        return;
+    log_msg("debug: %s", body);
 }
 
 void log_msg(const char *fmt, ...)

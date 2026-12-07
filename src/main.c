@@ -122,7 +122,13 @@ int main(int argc, char **argv)
      * leaves stderr as the only place messages are printed. */
     if (cfg.log[0])
         log_open(cfg.log);
+    /* After the log is open, so the line reaches the file as well
+     * as stderr. Level 0, the default, prints no debug line. */
+    log_set_level(cfg.debuglog);
     log_msg("%s", cmd);
+    log_debug(1, "config %s: squishuser %d, echodir %s, %u areas, state %s, inbound %s",
+        cfg.file, cfg.squishuser, cfg.echodir[0] ? cfg.echodir : "(none)",
+        (unsigned)cfg.n, cfg.state, cfg.inbound);
     if (strcmp(cmd, "sync") == 0)
         rc = cmd_sync(&cfg);
     else

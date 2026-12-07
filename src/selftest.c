@@ -334,6 +334,64 @@ static void test_squish(void)
     expect(sq_open(&sq, base, 0, 0) == 0, "user 0 again");
     expect(sq_read_lastread(&sq, &msgno, NULL) == 0 && msgno == 2, "user 0 unchanged");
     sq_close(&sq);
+    /* User 0 is 2 and user 1 is 9. The slot line is level 1, so a
+     * threshold of 0 must not write it. */
+    log_set_level(0);
+    log_open("lrs-selftest/slots-off.log");
+    expect(sq_open(&sq, base, 0, 0) == 0, "open with debug off");
+    expect(sq_read_lastread(&sq, &msgno, NULL) == 0 && msgno == 2, "read with debug off");
+    sq_close(&sq);
+    log_close();
+    {
+        char *logged = read_all("lrs-selftest/slots-off.log", NULL);
+        expect(!logged || strstr(logged, "slot ") == NULL, "level 0 does not list slots");
+        expect(!logged || strstr(logged, "opened ") == NULL, "level 0 does not log the open");
+        free(logged);
+    }
+    /* Level 1 lists both slots and stars the one this open returns.
+     * The same run records the .sqd/.sqi probe, the open, and the
+     * index read that names a MSGID. */
+    log_set_level(1);
+    log_open("lrs-selftest/slots.log");
+    expect(base_present(base) == 1, "present while debugging");
+    expect(sq_open(&sq, base, 0, 0) == 0, "open for slot log");
+    expect(sq_read_lastread(&sq, &msgno, NULL) == 0 && msgno == 2, "slot log still returns user 0");
+    expect(sq_msgid_of(&sq, 1, msgid, sizeof msgid, NULL) == 0, "msgid while debugging");
+    sq_close(&sq);
+    {
+        Config cfg;
+        FILE *fp = fopen("lrs-selftest/probe.conf", "wb");
+        expect(fp != NULL, "create probe conf");
+        if (fp) {
+            fputs("address 2:203/910\n"
+                  "peer 2:203/910.1\n"
+                  "inbound lrs-selftest\n"
+                  "outbound lrs-selftest\n"
+                  "state lrs-selftest/x.state\n"
+                  "echodir lrs-selftest\n", fp);
+            fclose(fp);
+        }
+        expect(config_load("lrs-selftest/probe.conf", &cfg) == 0, "load probe conf");
+        expect(config_adopt_area(&cfg, "echo") == 0, "adopt echo logs .sqd");
+        expect(config_adopt_area(&cfg, "not-there") == 1, "missing .sqd is not added");
+        expect(cmd_show(&cfg) == 0, "show while debugging");
+        config_free(&cfg);
+    }
+    log_close();
+    log_set_level(0);
+    {
+        char *logged = read_all("lrs-selftest/slots.log", NULL);
+        expect(logged && strstr(logged, "slot 0, lastread 2 *") != NULL, "star on the selected slot");
+        expect(logged && strstr(logged, "slot 1, lastread 9") != NULL, "second slot is listed");
+        expect(logged && strstr(logged, ".sqd: found") != NULL, "probe finds .sqd");
+        expect(logged && strstr(logged, ".sqi: found") != NULL, "probe finds .sqi");
+        expect(logged && strstr(logged, "opened ") != NULL, "open is logged");
+        expect(logged && strstr(logged, "header read") != NULL, "index read is logged");
+        expect(logged && strstr(logged, "echo.sqd: found") != NULL, "lookup finds echo.sqd");
+        expect(logged && strstr(logged, "not-there.sqd: no file") != NULL, "lookup reports a missing .sqd");
+        expect(logged && strstr(logged, "echo  msg 2  ") != NULL, "show line is in the log");
+        free(logged);
+    }
 }
 
 /* One JAM message, a deleted one, and an index hole. Lastread is stored
@@ -522,12 +580,34 @@ static void test_jam(void)
     }
     expect(rd_u32(rec) == ~jam_user_crc("Sysop"), "new record uses golded crc");
     expect(rd_u32(rec + 8) == 2 && rd_u32(rec + 12) == 0, "new lastread, highread stays 0");
+    /* jamecho has two live .jlr records. Level 1 lists both and stars
+     * the one this open returns, and records the header read. */
+    log_set_level(1);
+    log_open("lrs-selftest/jam.log");
+    expect(path_join(base, sizeof base, dir, "jamecho") == 0, "jam log base");
+    expect(jam_open(&jam, base, "Sysop", 0) == 0, "open jam for the log");
+    expect(jam_read_lastread(&jam, &msgno, NULL) == 0 && msgno == 4, "read jam for the log");
+    expect(jam_msgid_of(&jam, 1, msgid, sizeof msgid, NULL) == 0, "jam msgid for the log");
+    jam_close(&jam);
+    log_close();
+    log_set_level(0);
+    {
+        char *logged = read_all("lrs-selftest/jam.log", NULL);
+        expect(logged && strstr(logged, "opened ") != NULL, "jam open is logged");
+        expect(logged && strstr(logged, "header read") != NULL, "jam header read is logged");
+        expect(logged && strstr(logged, "record 0, lastread 4 *") != NULL, "star on the selected jam record");
+        expect(logged && strstr(logged, "record 1, lastread 3") != NULL, "second jam record is listed");
+        free(logged);
+    }
 }
 
 static void test_log(void)
 {
     char path[LRP_PATH];
     char *text;
+    Config cfg;
+    FILE *fp;
+    const char *conf = "lrs-selftest/debuglog.conf";
     snprintf(path, sizeof path, "lrs-selftest/lrs.log");
     remove(path);
     log_open(path);
@@ -535,6 +615,87 @@ static void test_log(void)
     log_close();
     text = read_all(path, NULL);
     expect(text && strstr(text, "log probe") != NULL, "log file received the line");
+    free(text);
+    fp = fopen(conf, "wb");
+    expect(fp != NULL, "create debuglog conf");
+    if (!fp)
+        return;
+    fputs("address 2:203/910\n"
+          "peer 2:203/910.1\n"
+          "inbound lrs-selftest\n"
+          "outbound lrs-selftest\n"
+          "state lrs-selftest/x.state\n"
+          "echodir lrs-selftest/echos\n"
+          "debuglog\n", fp);
+    fclose(fp);
+    expect(config_load(conf, &cfg) == 0 && cfg.debuglog == LRS_DEBUG_MAX, "bare debuglog is the maximum");
+    config_free(&cfg);
+    fp = fopen(conf, "wb");
+    expect(fp != NULL, "create debuglog yes conf");
+    if (!fp)
+        return;
+    fputs("address 2:203/910\n"
+          "peer 2:203/910.1\n"
+          "inbound lrs-selftest\n"
+          "outbound lrs-selftest\n"
+          "state lrs-selftest/x.state\n"
+          "echodir lrs-selftest/echos\n"
+          "debuglog yes\n", fp);
+    fclose(fp);
+    expect(config_load(conf, &cfg) == 0 && cfg.debuglog == LRS_DEBUG_MAX, "debuglog yes is the maximum");
+    config_free(&cfg);
+    fp = fopen(conf, "wb");
+    expect(fp != NULL, "create debuglog level conf");
+    if (!fp)
+        return;
+    fputs("address 2:203/910\n"
+          "peer 2:203/910.1\n"
+          "inbound lrs-selftest\n"
+          "outbound lrs-selftest\n"
+          "state lrs-selftest/x.state\n"
+          "echodir lrs-selftest/echos\n"
+          "debuglog 2\n", fp);
+    fclose(fp);
+    expect(config_load(conf, &cfg) == 0 && cfg.debuglog == 2, "debuglog level is kept");
+    config_free(&cfg);
+    fp = fopen(conf, "wb");
+    expect(fp != NULL, "create debuglog off conf");
+    if (!fp)
+        return;
+    fputs("address 2:203/910\n"
+          "peer 2:203/910.1\n"
+          "inbound lrs-selftest\n"
+          "outbound lrs-selftest\n"
+          "state lrs-selftest/x.state\n"
+          "echodir lrs-selftest/echos\n"
+          "debuglog no\n", fp);
+    fclose(fp);
+    expect(config_load(conf, &cfg) == 0 && cfg.debuglog == 0, "debuglog no is off");
+    config_free(&cfg);
+    /* A line is written only when the threshold is at least the line's
+     * own level. Level 0 hides both, level 1 shows only the first. */
+    remove("lrs-selftest/levels.log");
+    log_set_level(0);
+    log_open("lrs-selftest/levels.log");
+    log_debug(1, "marker-one");
+    log_close();
+    log_set_level(1);
+    log_open("lrs-selftest/levels.log");
+    log_debug(1, "marker-one");
+    log_debug(2, "marker-two");
+    log_close();
+    log_set_level(2);
+    log_open("lrs-selftest/levels.log");
+    log_debug(2, "marker-two");
+    log_close();
+    log_set_level(0);
+    text = read_all("lrs-selftest/levels.log", NULL);
+    {
+        char *hit = text ? strstr(text, "marker-one") : NULL;
+        expect(hit && strstr(hit + 1, "marker-one") == NULL, "level 1 is shown once, and not at 0");
+        hit = text ? strstr(text, "marker-two") : NULL;
+        expect(hit && strstr(hit + 1, "marker-two") == NULL, "level 2 stays hidden until the threshold reaches it");
+    }
     free(text);
 }
 

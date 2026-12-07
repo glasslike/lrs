@@ -51,6 +51,14 @@ state D:/fido/lrs.state
 # log file; the text still goes to stderr.
 # log D:/fido/lrs.log
 
+# Optional verbosity. Absent, 0, or no: no debug lines. A number is that
+# level and every quieter one. 1 is file operations, one line per file:
+# lookup and open of .sqd and .sqi, and each .sql read as one line of
+# every slot and its lastread; the star marks squishuser. yes, or a bare
+# debuglog, is every level,
+# including ones added later.
+# debuglog 1
+
 # Directory of echo bases. A short echoarea line uses echodir/<tag>
 # as the base name, without .sqd or .jhr. lrs opens whichever complete
 # pair is there. Both pairs for one tag are left unused.

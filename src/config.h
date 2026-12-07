@@ -26,6 +26,11 @@ typedef struct Config {
     char state[LRP_PATH];
     /* Optional. Empty means log_msg writes only to stderr. */
     char log[LRP_PATH];
+    /* Debug verbosity threshold. 0 when the key is absent, 0, no, or
+     * off. A number is that threshold. yes, on, or a bare debuglog is
+     * LRS_DEBUG_MAX, every debug line. A line is logged when its level
+     * is no greater than this number. */
+    int debuglog;
     /* Directory of Squish or JAM bases named after their echotag.
      * echoarea with only a tag means echodir/tag. Import appends to
      * the config file when a snapshot names a base that is physically

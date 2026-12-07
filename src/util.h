@@ -34,8 +34,9 @@ void log_msg(const char *fmt, ...);
 void log_set_level(int level);
 int log_debug_enabled(int level);
 
-/* Same destination as log_msg, prefixed with "debug: ". "level" is the
- * line's own verbosity, not the configured threshold. */
+/* Log file only, prefixed with "debug: ". Never stderr or stdout, for
+ * sync and for show. Without a log file the line is dropped. "level"
+ * is the line's own verbosity, not the configured threshold. */
 void log_debug(int level, const char *fmt, ...);
 
 /*

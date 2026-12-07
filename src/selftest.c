@@ -10,10 +10,20 @@
 
 #ifdef _WIN32
 #include <direct.h>
+#include <io.h>
 #define mkdir_one(p) _mkdir(p)
+#define lrs_dup _dup
+#define lrs_dup2 _dup2
+#define lrs_close _close
+#define lrs_fileno _fileno
 #else
 #include <sys/stat.h>
+#include <unistd.h>
 #define mkdir_one(p) mkdir((p), 0755)
+#define lrs_dup dup
+#define lrs_dup2 dup2
+#define lrs_close close
+#define lrs_fileno fileno
 #endif
 
 static int g_fail;
@@ -697,6 +707,34 @@ static void test_log(void)
         expect(hit && strstr(hit + 1, "marker-two") == NULL, "level 2 stays hidden until the threshold reaches it");
     }
     free(text);
+    /* Debug is a log-file line. The screen keeps ordinary messages
+     * and must not gain the debug ones. */
+    {
+        int saved = lrs_dup(lrs_fileno(stderr));
+        char *screen;
+        char *logged;
+        expect(saved >= 0, "save stderr");
+        fflush(stderr);
+        expect(freopen("lrs-selftest/stderr.txt", "w", stderr) != NULL, "capture stderr");
+        remove("lrs-selftest/screen.log");
+        log_set_level(1);
+        log_open("lrs-selftest/screen.log");
+        log_msg("visible-line");
+        log_debug(1, "hidden-debug");
+        log_close();
+        log_set_level(0);
+        fflush(stderr);
+        lrs_dup2(saved, lrs_fileno(stderr));
+        lrs_close(saved);
+        clearerr(stderr);
+        screen = read_all("lrs-selftest/stderr.txt", NULL);
+        logged = read_all("lrs-selftest/screen.log", NULL);
+        expect(screen && strstr(screen, "visible-line") != NULL, "ordinary line stays on the screen");
+        expect(!screen || strstr(screen, "hidden-debug") == NULL, "debug stays off the screen");
+        expect(logged && strstr(logged, "hidden-debug") != NULL, "debug reaches the log file");
+        free(screen);
+        free(logged);
+    }
 }
 
 static void test_areas(void)

@@ -58,6 +58,31 @@ int log_debug_enabled(int level)
     return level >= 1 && log_level >= level;
 }
 
+/* One timestamped line in the log file. prefix is empty for an ordinary
+ * message and "debug: " for a debug line. stderr is not this function's
+ * concern: ordinary messages add it themselves, debug never does. */
+static void log_file_line(const char *prefix, const char *body)
+{
+    time_t now;
+    struct tm *tm;
+    if (!log_fp || !body)
+        return;
+    if (!prefix)
+        prefix = "";
+    now = time(NULL);
+    tm = localtime(&now);
+    if (tm) {
+        fprintf(log_fp, "%04d-%02d-%02d %02d:%02d:%02d %s%s\n",
+            tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
+            tm->tm_hour, tm->tm_min, tm->tm_sec, prefix, body);
+    } else {
+        fprintf(log_fp, "%s%s\n", prefix, body);
+    }
+    /* Flush every line. A cron job that is killed mid-write should
+     * still leave the last completed event on disk. */
+    fflush(log_fp);
+}
+
 void log_debug(int level, const char *fmt, ...)
 {
     char body[LRP_LINE];
@@ -66,12 +91,18 @@ void log_debug(int level, const char *fmt, ...)
 
     if (!log_debug_enabled(level) || !fmt)
         return;
+    /* No log file means nowhere to put a debug line. The screen is
+     * never that place: sync and show must stay readable. */
+    if (!log_fp)
+        return;
     va_start(ap, fmt);
     n = vsnprintf(body, sizeof body, fmt, ap);
     va_end(ap);
     if (n < 0)
         return;
-    log_msg("debug: %s", body);
+    if ((size_t)n >= sizeof body)
+        body[sizeof body - 1] = '\0';
+    log_file_line("debug: ", body);
 }
 
 void log_msg(const char *fmt, ...)
@@ -90,20 +121,7 @@ void log_msg(const char *fmt, ...)
         body[sizeof body - 1] = '\0';
     }
     fprintf(stderr, "lrs: %s\n", body);
-    if (log_fp) {
-        time_t now = time(NULL);
-        struct tm *tm = localtime(&now);
-        if (tm) {
-            fprintf(log_fp, "%04d-%02d-%02d %02d:%02d:%02d %s\n",
-                tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
-                tm->tm_hour, tm->tm_min, tm->tm_sec, body);
-        } else {
-            fprintf(log_fp, "%s\n", body);
-        }
-        /* Flush every line. A cron job that is killed mid-write should
-         * still leave the last completed event on disk. */
-        fflush(log_fp);
-    }
+    log_file_line("", body);
 }
 
 int str_icmp(const char *a, const char *b)

@@ -100,7 +100,7 @@ that line out.
 | `outbound` | Where `lrs` puts its snapshot and the flow line. |
 | `state` | The program's memory, `lrs.state`. The editor does not read it. |
 | `log` | If set, the log is also appended to a file. |
-| `debuglog` | Verbosity. Absent, `no`, or `0` writes no debug line. A number is that level and every quieter one. `1` logs file operations: lookups and opens of `.sqd` and `.sqi`, and each `.sql` as one line of every slot and its lastread, with a star on `squishuser`. `yes`, or a bare key, is the maximum level, so it also includes debug lines added later. |
+| `debuglog` | Verbosity. Absent, `no`, or `0` writes no debug line. A number is that level and every quieter one. `1` logs file operations: lookups and opens of `.sqd` and `.sqi`, and each `.sql` as one line of every slot and its lastread, with a star on `squishuser`. `yes`, or a bare key, is the maximum level, so it also includes debug lines added later. Debug lines are appended only to the `log` file, never printed. |
 | `echodir` | Where the bases live. A short `echoarea` line means `echodir/<tag>`. |
 | `squishuser` | Which Squish user is ours. GoldED's squish user number. Default 0, the first. |
 | `jamuser` | The GoldED name stored in a JAM `.jlr`. |

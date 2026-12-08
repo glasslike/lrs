@@ -5,6 +5,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #ifdef _WIN32
@@ -13,7 +14,6 @@
 #include <windows.h>
 #else
 #include <dirent.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -265,6 +265,27 @@ int file_sync(FILE *fp)
     return _commit(_fileno(fp)) == 0 ? 0 : -1;
 #else
     return fsync(fileno(fp)) == 0 ? 0 : -1;
+#endif
+}
+
+int file_is_regular(FILE *fp)
+{
+    if (!fp)
+        return -1;
+#ifdef _WIN32
+    {
+        struct _stat st;
+        if (_fstat(_fileno(fp), &st) != 0)
+            return -1;
+        return (st.st_mode & _S_IFMT) == _S_IFREG;
+    }
+#else
+    {
+        struct stat st;
+        if (fstat(fileno(fp), &st) != 0)
+            return -1;
+        return S_ISREG(st.st_mode) ? 1 : 0;
+    }
 #endif
 }
 

@@ -148,6 +148,15 @@ static int sql_open_read(const char *path, FILE **out, int report)
     errno = 0;
     fp = fopen(path, "rb");
     if (fp) {
+        int regular = file_is_regular(fp);
+        if (regular != 1) {
+            fclose(fp);
+            *out = NULL;
+            if (report)
+                log_msg("cannot read %s: %s", path,
+                    regular == 0 ? "not a regular file" : "cannot inspect the open file");
+            return -1;
+        }
         *out = fp;
         return 0;
     }

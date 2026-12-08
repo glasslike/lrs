@@ -65,6 +65,9 @@ void wr_u32(unsigned char *p, uint32_t v);
 int write_atomic(const char *path, const char *text);
 /* Push stdio buffers to the OS. 0, or -1 if the flush or the sync failed. */
 int file_sync(FILE *fp);
+/* 1 for an open regular file, 0 for a directory or another special
+ * object, -1 when the descriptor metadata cannot be read. */
+int file_is_regular(FILE *fp);
 char *read_all(const char *path, size_t *len);
 
 int addr_parse(const char *s, unsigned *zone, unsigned *net, unsigned *node, unsigned *point);

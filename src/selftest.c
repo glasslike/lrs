@@ -11,7 +11,9 @@
 #ifdef _WIN32
 #include <direct.h>
 #include <io.h>
+#include <windows.h>
 #define mkdir_one(p) _mkdir(p)
+#define lrs_rmdir _rmdir
 #define lrs_dup _dup
 #define lrs_dup2 _dup2
 #define lrs_close _close
@@ -20,6 +22,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #define mkdir_one(p) mkdir((p), 0755)
+#define lrs_rmdir rmdir
 #define lrs_dup dup
 #define lrs_dup2 dup2
 #define lrs_close close
@@ -61,11 +64,11 @@ static int build_base(const char *dir)
     unsigned char sqd[2048];
     unsigned char sqi[24];
     unsigned char sql[8];
-    const char *ctl1 = "\x01MSGID: <1187509996@ddt.demos.su> 93d75b8f\x01PID: lrs";
-    const char *ctl2 = "\x01MSGID: FIRST 00000001\x01MSGID: SECOND 00000002";
+    const char *control1 = "\x01MSGID: <1187509996@ddt.demos.su> 93d75b8f\x01PID: lrs";
+    const char *control2 = "\x01MSGID: FIRST 00000001\x01MSGID: SECOND 00000002";
     const char *text = "Hi";
-    size_t c1 = strlen(ctl1) + 1;
-    size_t c2 = strlen(ctl2) + 1;
+    size_t c1 = strlen(control1) + 1;
+    size_t c2 = strlen(control2) + 1;
     size_t tx = strlen(text) + 1;
     uint32_t off1 = 256;
     uint32_t tot1 = (uint32_t)(SQ_XMSG_BYTES + c1 + tx);
@@ -90,7 +93,7 @@ static int build_base(const char *dir)
     put_u16(frame + 24, 0);
     hdr = frame + SQ_FRAME_BYTES;
     memcpy(hdr + 218, "19 Aug 97  12:00:00", 18);
-    memcpy(hdr + SQ_XMSG_BYTES, ctl1, c1);
+    memcpy(hdr + SQ_XMSG_BYTES, control1, c1);
     memcpy(hdr + SQ_XMSG_BYTES + c1, text, tx);
     off2 = off1 + SQ_FRAME_BYTES + tot1;
     tot2 = (uint32_t)(SQ_XMSG_BYTES + c2 + tx);
@@ -102,7 +105,7 @@ static int build_base(const char *dir)
     wr_u32(frame + 16, tot2);
     wr_u32(frame + 20, (uint32_t)c2);
     hdr = frame + SQ_FRAME_BYTES;
-    memcpy(hdr + SQ_XMSG_BYTES, ctl2, c2);
+    memcpy(hdr + SQ_XMSG_BYTES, control2, c2);
     memcpy(hdr + SQ_XMSG_BYTES + c2, text, tx);
     wr_u32(sqi + 0, off1);
     wr_u32(sqi + 4, 1);
@@ -404,6 +407,119 @@ static void test_squish(void)
     }
 }
 
+/*
+ * Exercise the boundary between an absent Squish lastread file and a
+ * lastread file that exists but cannot be opened. Missing, empty, short,
+ * and not-yet-created user slots all mean "before the first message".
+ * An existing file hidden by a Windows sharing lock is different: treating
+ * that I/O failure as msg 0 would make synchronization silently wait
+ * forever while reporting that the file does not exist.
+ */
+static void test_squish_sql_states(void)
+{
+    const char *dir = "lrs-selftest/sql-states";
+    const char *base = "lrs-selftest/sql-states/echo";
+    const char *sql = "lrs-selftest/sql-states/echo.sql";
+    unsigned char short_slot[3] = { 7, 0, 0 };
+    unsigned char full_slot[4];
+    char reason[LRP_LINE];
+    Sq sq;
+    uint32_t msgno;
+
+    mkdir_one("lrs-selftest");
+    mkdir_one(dir);
+    expect(build_base(dir) == 0, "build sql states base");
+
+    remove(sql);
+    expect(sq_open(&sq, base, 0, 0) == 0, "open base with missing sql");
+    msgno = 0xffffffffu;
+    expect(sq_read_lastread(&sq, &msgno, NULL) == 0 && msgno == 0,
+        "missing sql means before first");
+    expect(sq_lastread_zero_reason(&sq, reason, sizeof reason) == 0
+        && strstr(reason, "is missing") != NULL, "missing sql reason");
+    sq_close(&sq);
+
+    expect(write_bytes(sql, (const unsigned char *)"", 0) == 0, "write empty sql");
+    expect(sq_open(&sq, base, 0, 0) == 0, "open base with empty sql");
+    msgno = 0xffffffffu;
+    expect(sq_read_lastread(&sq, &msgno, NULL) == 0 && msgno == 0,
+        "empty sql means before first");
+    expect(sq_lastread_zero_reason(&sq, reason, sizeof reason) == 0
+        && strstr(reason, "is empty") != NULL, "empty sql reason");
+    sq_close(&sq);
+
+    expect(write_bytes(sql, short_slot, sizeof short_slot) == 0, "write short sql");
+    expect(sq_open(&sq, base, 0, 0) == 0, "open base with short sql");
+    msgno = 0xffffffffu;
+    expect(sq_read_lastread(&sq, &msgno, NULL) == 0 && msgno == 0,
+        "short sql means before first");
+    expect(sq_lastread_zero_reason(&sq, reason, sizeof reason) == 0
+        && strstr(reason, "absent or incomplete") != NULL, "short sql reason");
+    sq_close(&sq);
+
+    wr_u32(full_slot, 2);
+    expect(write_bytes(sql, full_slot, sizeof full_slot) == 0, "write complete sql");
+    expect(sq_open(&sq, base, 0, 0) == 0, "open base with complete sql");
+    msgno = 0xffffffffu;
+    expect(sq_read_lastread(&sq, &msgno, NULL) == 0 && msgno == 2,
+        "complete sql returns selected slot");
+    sq_close(&sq);
+
+    expect(sq_open(&sq, base, 1, 0) == 0, "open base past last sql slot");
+    msgno = 0xffffffffu;
+    expect(sq_read_lastread(&sq, &msgno, NULL) == 0 && msgno == 0,
+        "missing selected sql slot means before first");
+    expect(sq_lastread_zero_reason(&sq, reason, sizeof reason) == 0
+        && strstr(reason, "squishuser 1 slot") != NULL, "missing sql slot reason");
+    sq_close(&sq);
+
+#ifdef _WIN32
+    {
+        HANDLE lock = CreateFileA(sql, GENERIC_READ, 0, NULL, OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL, NULL);
+        expect(lock != INVALID_HANDLE_VALUE, "lock existing sql without sharing");
+        if (lock != INVALID_HANDLE_VALUE) {
+            expect(sq_open(&sq, base, 0, 0) == 0, "open base while sql is locked");
+            msgno = 0xffffffffu;
+            expect(sq_read_lastread(&sq, &msgno, NULL) != 0,
+                "locked existing sql is an error, not before first");
+            sq_close(&sq);
+            CloseHandle(lock);
+        }
+
+        /*
+         * Read-only and hidden attributes do not prevent reading and must
+         * not be confused with a sharing or access failure.
+         */
+        expect(SetFileAttributesA(sql, FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN) != 0,
+            "mark sql read-only and hidden");
+        expect(sq_open(&sq, base, 0, 0) == 0, "open base with attributed sql");
+        msgno = 0xffffffffu;
+        expect(sq_read_lastread(&sq, &msgno, NULL) == 0 && msgno == 2,
+            "read-only hidden sql remains readable");
+        sq_close(&sq);
+        expect(SetFileAttributesA(sql, FILE_ATTRIBUTE_NORMAL) != 0,
+            "restore normal sql attributes");
+
+    }
+#endif
+
+    /*
+     * A directory with the expected name exists according to a path probe,
+     * but it is not a readable lastread file. POSIX may allow fopen on a
+     * directory and report the error only on the first read, while Windows
+     * normally rejects the open itself; both paths must return an error.
+     */
+    expect(remove(sql) == 0, "remove sql before directory state");
+    expect(mkdir_one(sql) == 0, "create directory named sql");
+    expect(sq_open(&sq, base, 0, 0) == 0, "open base with sql directory");
+    msgno = 0xffffffffu;
+    expect(sq_read_lastread(&sq, &msgno, NULL) != 0,
+        "sql directory is an error, not before first");
+    sq_close(&sq);
+    expect(lrs_rmdir(sql) == 0, "remove sql directory");
+}
+
 /* One JAM message, a deleted one, and an index hole. Lastread is stored
  * with GoldED's CRC (no final complement). Writing the cursor must
  * change only LastReadMsg. */
@@ -609,6 +725,101 @@ static void test_jam(void)
         expect(logged && strstr(logged, "record 1, lastread 3") != NULL, "second jam record is listed");
         free(logged);
     }
+}
+
+/*
+ * JAM uses a separate .jlr array for reader records. Its absence and a
+ * record that has not been created yet both mean msg 0, but access
+ * failures must stop the read just as they do for a Squish .sql.
+ */
+static void test_jam_jlr_states(void)
+{
+    const char *dir = "lrs-selftest/jlr-states";
+    const char *base = "lrs-selftest/jlr-states/jamecho";
+    const char *jlr = "lrs-selftest/jlr-states/jamecho.jlr";
+    unsigned char short_record[15];
+    char reason[LRP_LINE];
+    Jam jam;
+    uint32_t msgno;
+
+    memset(short_record, 0, sizeof short_record);
+    mkdir_one("lrs-selftest");
+    mkdir_one(dir);
+    expect(build_jam(dir) == 0, "build jlr states base");
+
+    remove(jlr);
+    expect(jam_open(&jam, base, "Sysop", 0) == 0, "open JAM with missing jlr");
+    msgno = 0xffffffffu;
+    expect(jam_read_lastread(&jam, &msgno, NULL) == 0 && msgno == 0,
+        "missing jlr means before first");
+    expect(jam_lastread_zero_reason(&jam, reason, sizeof reason) == 0
+        && strstr(reason, "is missing") != NULL, "missing jlr reason");
+    jam_close(&jam);
+
+    expect(write_bytes(jlr, (const unsigned char *)"", 0) == 0, "write empty jlr");
+    expect(jam_open(&jam, base, "Sysop", 0) == 0, "open JAM with empty jlr");
+    msgno = 0xffffffffu;
+    expect(jam_read_lastread(&jam, &msgno, NULL) == 0 && msgno == 0,
+        "empty jlr means before first");
+    expect(jam_lastread_zero_reason(&jam, reason, sizeof reason) == 0
+        && strstr(reason, "is empty") != NULL, "empty jlr reason");
+    jam_close(&jam);
+
+    expect(write_bytes(jlr, short_record, sizeof short_record) == 0, "write short jlr");
+    expect(jam_open(&jam, base, "Sysop", 0) == 0, "open JAM with short jlr");
+    msgno = 0xffffffffu;
+    expect(jam_read_lastread(&jam, &msgno, NULL) == 0 && msgno == 0,
+        "short jlr has no complete reader record");
+    expect(jam_lastread_zero_reason(&jam, reason, sizeof reason) == 0
+        && strstr(reason, "no complete JAM lastread record") != NULL,
+        "short jlr reason");
+    jam_close(&jam);
+
+    expect(build_jam(dir) == 0, "restore complete jlr");
+    expect(jam_open(&jam, base, "Sysop", 0) == 0, "open JAM with complete jlr");
+    msgno = 0xffffffffu;
+    expect(jam_read_lastread(&jam, &msgno, NULL) == 0 && msgno == 1,
+        "complete jlr returns selected record");
+    jam_close(&jam);
+
+#ifdef _WIN32
+    {
+        HANDLE lock = CreateFileA(jlr, GENERIC_READ, 0, NULL, OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL, NULL);
+        expect(lock != INVALID_HANDLE_VALUE, "lock existing jlr without sharing");
+        if (lock != INVALID_HANDLE_VALUE) {
+            expect(jam_open(&jam, base, "Sysop", 0) == 0, "open JAM while jlr is locked");
+            msgno = 0xffffffffu;
+            expect(jam_read_lastread(&jam, &msgno, NULL) != 0,
+                "locked existing jlr is an error, not before first");
+            jam_close(&jam);
+            CloseHandle(lock);
+        }
+
+        expect(SetFileAttributesA(jlr, FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN) != 0,
+            "mark jlr read-only and hidden");
+        expect(jam_open(&jam, base, "Sysop", 0) == 0, "open JAM with attributed jlr");
+        msgno = 0xffffffffu;
+        expect(jam_read_lastread(&jam, &msgno, NULL) == 0 && msgno == 1,
+            "read-only hidden jlr remains readable");
+        jam_close(&jam);
+        expect(SetFileAttributesA(jlr, FILE_ATTRIBUTE_NORMAL) != 0,
+            "restore normal jlr attributes");
+    }
+#endif
+
+    /*
+     * As with .sql, opening a directory may fail immediately or only when
+     * the C library tries to read its first record.
+     */
+    expect(remove(jlr) == 0, "remove jlr before directory state");
+    expect(mkdir_one(jlr) == 0, "create directory named jlr");
+    expect(jam_open(&jam, base, "Sysop", 0) == 0, "open JAM with jlr directory");
+    msgno = 0xffffffffu;
+    expect(jam_read_lastread(&jam, &msgno, NULL) != 0,
+        "jlr directory is an error, not before first");
+    jam_close(&jam);
+    expect(lrs_rmdir(jlr) == 0, "remove jlr directory");
 }
 
 static void test_log(void)
@@ -1224,7 +1435,9 @@ int selftest(void)
     test_lrp_text();
     test_state();
     test_squish();
+    test_squish_sql_states();
     test_jam();
+    test_jam_jlr_states();
     test_log();
     test_areas();
     test_ask_waits();

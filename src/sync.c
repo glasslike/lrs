@@ -277,8 +277,14 @@ static void log_no_cursor(const Config *cfg, const CfgArea *area)
         return;
     }
     if (msgno == 0) {
+        char reason[LRP_LINE];
+        reason[0] = '\0';
+        base_lastread_zero_reason(&base, reason, sizeof reason);
         base_close(&base);
-        log_msg("%s: no cursor to send, lastread is before the first message", area->tag);
+        if (reason[0])
+            log_msg("%s: no cursor to send, %s", area->tag, reason);
+        else
+            log_msg("%s: no cursor to send, lastread is before the first message", area->tag);
         return;
     }
     msgid[0] = '\0';
@@ -795,7 +801,7 @@ static const LrpArea *newest_position_request(const LrpFile *member, const char 
 /* Record the on-disk lastread as generation 1 before applying a peer
  * that has never seen us. Without this, a server area that is not in
  * the state yet looks unpublished (gen 0) and the downlink's first
- * snapshot would be taken as the initial cursor. Message 0 is left
+ * snapshot would be taken as the initial cursor. Msg 0 is left
  * unpublished: the area has not been read, so the peer may set it. */
 static int baseline_server(const Config *cfg, State *st)
 {

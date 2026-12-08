@@ -50,6 +50,8 @@ void jam_close(Jam *jam);
  * because GoldED would not see a CRC it did not write. */
 int jam_read_lastread(Jam *jam, uint32_t *msgno, int64_t *mtime);
 int jam_write_lastread(Jam *jam, uint32_t msgno);
+/* Explain why a successful read returned msg 0. */
+int jam_lastread_zero_reason(Jam *jam, char *out, size_t cap);
 int jam_msgid_of(Jam *jam, uint32_t msgno, char *msgid_out, size_t cap, int64_t *date);
 int jam_find_msgid(Jam *jam, const char *msgid, int64_t target_date, SqHit *hit);
 

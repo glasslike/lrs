@@ -46,6 +46,9 @@ void sq_close(Sq *sq);
 
 int sq_read_lastread(Sq *sq, uint32_t *msgno, int64_t *mtime);
 int sq_write_lastread(Sq *sq, uint32_t msgno);
+/* Explain a successful lastread value of zero without promoting every
+ * routine missing-file probe to the ordinary log. */
+int sq_lastread_zero_reason(Sq *sq, char *out, size_t cap);
 
 /* msgid_out receives at most 200 characters, matching GoldED msgids[201]. */
 int sq_msgid_of(Sq *sq, uint32_t msgno, char *msgid_out, size_t cap, int64_t *date);

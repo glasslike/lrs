@@ -1,5 +1,6 @@
 #include "jam.h"
 
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -80,6 +81,35 @@ static int with_ext(char *dst, size_t cap, const char *base, const char *ext)
     if (snprintf(dst, cap, "%s%s", base, ext) >= (int)cap)
         return -1;
     return 0;
+}
+
+/*
+ * A missing .jlr is a valid JAM base with no recorded readers. Permission
+ * failures, Windows sharing violations, directories, and other open errors
+ * must remain errors instead of silently becoming an unread cursor.
+ */
+static int jlr_open_read(const char *path, FILE **out, int report)
+{
+    FILE *fp;
+    int saved;
+    errno = 0;
+    fp = fopen(path, "rb");
+    if (fp) {
+        *out = fp;
+        return 0;
+    }
+    saved = errno;
+    *out = NULL;
+    if (saved == ENOENT
+#ifdef ENOTDIR
+        || saved == ENOTDIR
+#endif
+    )
+        return 1;
+    if (report)
+        log_msg("cannot open %s%s%s", path,
+            saved ? ": " : "", saved ? strerror(saved) : "");
+    return -1;
 }
 
 int jam_open(Jam *jam, const char *base, const char *user, int exclusive)
@@ -189,11 +219,13 @@ static void jam_debug_jlr(const Jam *jam)
         return;
     if (with_ext(path, sizeof path, jam->base, ".jlr") != 0)
         return;
-    fp = fopen(path, "rb");
-    if (!fp) {
+    n = jlr_open_read(path, &fp, 0);
+    if (n == 1) {
         log_debug(1, "%s: no file, lastread read as 0", path);
         return;
     }
+    if (n != 0)
+        return;
     n = snprintf(line, sizeof line, "%s:", path);
     if (n < 0 || (size_t)n >= sizeof line) {
         fclose(fp);
@@ -262,6 +294,7 @@ static int jam_prepare(Jam *jam)
     int64_t at = 0;
     int live = 0;
     int matched = 0;
+    int opened;
     if (jam->prepared)
         return 0;
     if (seek_u64(jam->jhr, 0) != 0 || fread(info, 1, JAM_HDRINFO, jam->jhr) != JAM_HDRINFO)
@@ -297,8 +330,10 @@ static int jam_prepare(Jam *jam)
     }
     if (with_ext(path, sizeof path, jam->base, ".jlr") != 0)
         return -1;
-    lr = fopen(path, "rb");
-    if (lr) {
+    opened = jlr_open_read(path, &lr, 1);
+    if (opened < 0)
+        return -1;
+    if (opened == 0) {
         unsigned char rec[JAM_LAST];
         while (fread(rec, 1, JAM_LAST, lr) == JAM_LAST) {
             uint32_t crc = rd_u32(rec);
@@ -319,6 +354,11 @@ static int jam_prepare(Jam *jam)
                 jam->lr_high = rd_u32(rec + 12);
             }
             at += JAM_LAST;
+        }
+        if (ferror(lr)) {
+            fclose(lr);
+            log_msg("cannot read %s", path);
+            return -1;
         }
         fclose(lr);
     }
@@ -349,18 +389,18 @@ int jam_read_lastread(Jam *jam, uint32_t *msgno, int64_t *mtime)
         path_mtime(path, mtime);
     }
     /* No record for the configured user. A missing file is the same
-     * result the caller sees: message 0, and the base is not written. */
+     * result the caller sees: msg 0, and the base is not written. */
     if (jam->lr_at < 0) {
         if (msgno)
             *msgno = 0;
         jam_debug_jlr(jam);
         return 0;
     }
-    fp = fopen(path, "rb");
-    if (!fp)
+    if (jlr_open_read(path, &fp, 1) != 0)
         return -1;
     if (seek_u64(fp, (uint64_t)jam->lr_at) != 0 || fread(rec, 1, JAM_LAST, fp) != JAM_LAST) {
         fclose(fp);
+        log_msg("cannot read %s", path);
         return -1;
     }
     fclose(fp);
@@ -368,6 +408,45 @@ int jam_read_lastread(Jam *jam, uint32_t *msgno, int64_t *mtime)
     if (msgno)
         *msgno = rd_u32(rec + 8);
     jam_debug_jlr(jam);
+    return 0;
+}
+
+int jam_lastread_zero_reason(Jam *jam, char *out, size_t cap)
+{
+    char path[LRP_PATH];
+    FILE *fp;
+    uint64_t size = 0;
+    int opened;
+    if (!jam || !out || cap == 0
+        || with_ext(path, sizeof path, jam->base, ".jlr") != 0)
+        return -1;
+    out[0] = '\0';
+    opened = jlr_open_read(path, &fp, 0);
+    if (opened == 1) {
+        snprintf(out, cap, "%s is missing", path);
+        return 0;
+    }
+    if (opened != 0)
+        return -1;
+    if (file_size64(fp, &size) != 0) {
+        fclose(fp);
+        return -1;
+    }
+    fclose(fp);
+    if (size == 0) {
+        snprintf(out, cap, "%s is empty", path);
+    } else if (size < JAM_LAST) {
+        snprintf(out, cap, "%s has %llu bytes; no complete JAM lastread record",
+            path, (unsigned long long)size);
+    } else if (jam->lr_at < 0 && jam->user[0]) {
+        snprintf(out, cap, "%s has no record for JAM user %s", path, jam->user);
+    } else if (jam->lr_at < 0) {
+        snprintf(out, cap, "%s has no live JAM user record", path);
+    } else if (jam->user[0]) {
+        snprintf(out, cap, "lastread for JAM user %s in %s is zero", jam->user, path);
+    } else {
+        snprintf(out, cap, "selected lastread record in %s is zero", path);
+    }
     return 0;
 }
 

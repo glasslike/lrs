@@ -1,6 +1,7 @@
 #include "squish.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -133,9 +134,40 @@ static int sql_path(const Sq *sq, char *dst, size_t cap)
     return sq_ext(sq->base, ".sql", dst, cap) ? 0 : -1;
 }
 
+/*
+ * A missing .sql is a valid unread Squish area, but an existing file that
+ * cannot be opened is an I/O error. fopen alone does not make that
+ * distinction: Windows reports a sharing violation as EACCES, while POSIX
+ * has its own permission and path errors. ENOENT and ENOTDIR are the only
+ * portable errors that mean the requested file cannot exist at this path.
+ */
+static int sql_open_read(const char *path, FILE **out, int report)
+{
+    FILE *fp;
+    int saved;
+    errno = 0;
+    fp = fopen(path, "rb");
+    if (fp) {
+        *out = fp;
+        return 0;
+    }
+    saved = errno;
+    *out = NULL;
+    if (saved == ENOENT
+#ifdef ENOTDIR
+        || saved == ENOTDIR
+#endif
+    )
+        return 1;
+    if (report)
+        log_msg("cannot open %s%s%s", path,
+            saved ? ": " : "", saved ? strerror(saved) : "");
+    return -1;
+}
+
 /* One line for the whole .sql. The star marks the slot this Sq was
  * opened with, which is the squishuser lrs will return. A missing or
- * short file is still reported: that read comes back as message 0. */
+ * short file is still reported: that read comes back as msg 0. */
 static void sq_debug_slots(const Sq *sq, const char *path)
 {
     FILE *fp;
@@ -148,11 +180,13 @@ static void sq_debug_slots(const Sq *sq, const char *path)
     int n;
     if (!log_debug_enabled(1))
         return;
-    fp = fopen(path, "rb");
-    if (!fp) {
+    n = sql_open_read(path, &fp, 0);
+    if (n == 1) {
         log_debug(1, "%s: no file, lastread read as 0", path);
         return;
     }
+    if (n != 0)
+        return;
     if (fseek(fp, 0, SEEK_END) != 0) {
         fclose(fp);
         return;
@@ -216,6 +250,7 @@ int sq_read_lastread(Sq *sq, uint32_t *msgno, int64_t *mtime)
     FILE *fp;
     unsigned char b[4];
     long need;
+    int opened;
     if (sql_path(sq, path, sizeof path) != 0)
         return -1;
     sq_debug_slots(sq, path);
@@ -224,19 +259,27 @@ int sq_read_lastread(Sq *sq, uint32_t *msgno, int64_t *mtime)
         return -1;
     if (mtime && path_mtime(path, mtime) != 0)
         *mtime = 0;
-    fp = fopen(path, "rb");
-    if (!fp) {
+    opened = sql_open_read(path, &fp, 1);
+    if (opened == 1) {
         if (msgno)
             *msgno = 0;
         return 0;
     }
+    if (opened != 0)
+        return -1;
     need = (long)sq->user * 4;
     if (fseek(fp, need, SEEK_SET) != 0) {
+        log_msg("cannot read %s", path);
         fclose(fp);
         return -1;
     }
     if (fread(b, 1, 4, fp) != 4) {
+        int failed = ferror(fp);
         fclose(fp);
+        if (failed) {
+            log_msg("cannot read %s", path);
+            return -1;
+        }
         if (msgno)
             *msgno = 0;
         return 0;
@@ -244,6 +287,40 @@ int sq_read_lastread(Sq *sq, uint32_t *msgno, int64_t *mtime)
     fclose(fp);
     if (msgno)
         *msgno = rd_u32(b);
+    return 0;
+}
+
+int sq_lastread_zero_reason(Sq *sq, char *out, size_t cap)
+{
+    char path[LRP_PATH];
+    FILE *fp;
+    long size;
+    long need;
+    int opened;
+    if (!sq || !out || cap == 0 || sql_path(sq, path, sizeof path) != 0)
+        return -1;
+    out[0] = '\0';
+    opened = sql_open_read(path, &fp, 0);
+    if (opened == 1) {
+        snprintf(out, cap, "%s is missing", path);
+        return 0;
+    }
+    if (opened != 0)
+        return -1;
+    if (fseek(fp, 0, SEEK_END) != 0 || (size = ftell(fp)) < 0) {
+        fclose(fp);
+        return -1;
+    }
+    fclose(fp);
+    need = (long)(sq->user + 1) * 4;
+    if (size == 0) {
+        snprintf(out, cap, "%s is empty", path);
+    } else if (size < need) {
+        snprintf(out, cap, "%s has %ld bytes; squishuser %d slot is absent or incomplete",
+            path, size, sq->user);
+    } else {
+        snprintf(out, cap, "squishuser %d slot in %s is zero", sq->user, path);
+    }
     return 0;
 }
 

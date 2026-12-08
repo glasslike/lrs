@@ -126,6 +126,15 @@ int base_write_lastread(Base *b, uint32_t msgno)
     return sq_write_lastread(&b->sq, msgno);
 }
 
+int base_lastread_zero_reason(Base *b, char *out, size_t cap)
+{
+    if (b->kind == BASE_JAM)
+        return jam_lastread_zero_reason(&b->jam, out, cap);
+    if (b->kind == BASE_SQUISH)
+        return sq_lastread_zero_reason(&b->sq, out, cap);
+    return -1;
+}
+
 int base_msgid_of(Base *b, uint32_t msgno, char *msgid_out, size_t cap, int64_t *date)
 {
     if (b->kind == BASE_JAM)

@@ -30,6 +30,7 @@ void base_close(Base *b);
 
 int base_read_lastread(Base *b, uint32_t *msgno, int64_t *mtime);
 int base_write_lastread(Base *b, uint32_t msgno);
+int base_lastread_zero_reason(Base *b, char *out, size_t cap);
 int base_msgid_of(Base *b, uint32_t msgno, char *msgid_out, size_t cap, int64_t *date);
 int base_find_msgid(Base *b, const char *msgid, int64_t target_date, SqHit *hit);
 

@@ -254,7 +254,7 @@ value is absent. Absent is not the same as zero: zero is
   "from": "2:203/910.1",
   "echo": [
     {
-      "tag": "RU.GOLDED",
+      "tag": "RABARBER.LOCAL",
       "gen": 14,
       "seen": 9,
       "date": "1997-08-19T12:00:00Z",
@@ -294,14 +294,14 @@ added, the base will not open this pass, or the node's answer was just
 written and you have not read since.
 
 ```json
-{"tag":"RU.GOLDED","gen":0,"seen":0,"date":"-","updated":"-","request":0,"msgid":"-"}
+{"tag":"RABARBER.LOCAL","gen":0,"seen":0,"date":"-","updated":"-","request":0,"msgid":"-"}
 ```
 
 A separate case is the question. The echo is new, and the point asks
 once where the node's cursor is. The question has no place of its own:
 
 ```json
-{"tag":"RU.GOLDED","gen":0,"seen":0,"date":"-","updated":"-","request":1,"msgid":"-"}
+{"tag":"RABARBER.LOCAL","gen":0,"seen":0,"date":"-","updated":"-","request":1,"msgid":"-"}
 ```
 
 The node answers with its own cursor in the same pass, when it already

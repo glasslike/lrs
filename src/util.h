@@ -56,7 +56,22 @@ char *str_dup(const char *s);
 int path_join(char *dst, size_t cap, const char *dir, const char *name);
 const char *path_base(const char *path);
 int path_exists(const char *path);
+/* 1 when path is a directory, 0 when it is missing or not a directory. */
+int path_is_dir(const char *path);
 int path_mtime(const char *path, int64_t *mtime);
+
+/* FTS-0001 DateTime, "DD Mon YY  HH:MM:SS". Two-digit years 80-99 are
+ * 1980-1999, the same DOS range GoldED uses. -1 when the text is not
+ * that field. */
+int64_t parse_ftsc(const char *s);
+
+/* First ^AMSGID in a kludge block. GoldED's ScanLine: the keyword is
+ * matched in that case up to a space or a colon, the colon and the
+ * following spaces are skipped, and the value runs to the next
+ * Ctrl-A, CR, or NUL. GoldED walks the lines from the end and each
+ * hit overwrites the previous one, so the earliest MSGID is the one
+ * it keeps. The value is at most 200 characters. */
+int kludge_msgid(const unsigned char *ctl, size_t len, char *out, size_t cap);
 
 uint16_t rd_u16(const unsigned char *p);
 uint32_t rd_u32(const unsigned char *p);
@@ -124,6 +139,13 @@ typedef struct StrList {
 
 void strlist_free(StrList *list);
 int strlist_add(StrList *list, const char *s);
+/* File names in dir. Directories are omitted, and so is every name
+ * that starts with a dot. Windows FindFirst and POSIX readdir do not
+ * agree on either point, so both are filtered here. -1 leaves the
+ * caller with nothing it can trust. */
 int dir_list(const char *dir, StrList *names);
+/* Subdirectory names only. "." and ".." and any other leading dot are
+ * omitted, on Windows as on Unix. Same failure rules as dir_list. */
+int dir_list_subdirs(const char *dir, StrList *names);
 
 #endif

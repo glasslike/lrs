@@ -252,7 +252,7 @@ static void log_no_cursor(const Config *cfg, const CfgArea *area)
     uint32_t msgno = 0;
     char msgid[LRP_MSGID];
     int rc;
-    rc = base_open(&base, area->path, cfg->squishuser, cfg->jamuser, 0);
+    rc = base_open(&base, area->path, cfg->squishuser, cfg->jamuser, cfg->msguser, 0);
     if (rc == 2) {
         log_msg("%s: no cursor to send, base is gone", area->tag);
         return;
@@ -342,7 +342,7 @@ static int apply_remote(const Config *cfg, const CfgArea *area, StArea *st,
             st->reply = 1;
         return 0;
     }
-    opened = base_open(&base, area->path, cfg->squishuser, cfg->jamuser, 1);
+    opened = base_open(&base, area->path, cfg->squishuser, cfg->jamuser, cfg->msguser, 1);
     if (opened == 1) {
         log_msg("%s: base is open, defer gen %u", area->tag, gen);
         park(st, from, msgid, date, gen, seen, updated);
@@ -510,7 +510,7 @@ static int cmd_export(const Config *cfg, int force)
                 log_msg("%s: request position", cfg->area[i].tag);
             continue;
         }
-        rc = base_open(&base, cfg->area[i].path, cfg->squishuser, cfg->jamuser, 0);
+        rc = base_open(&base, cfg->area[i].path, cfg->squishuser, cfg->jamuser, cfg->msguser, 0);
         if (rc == 2) {
             log_msg("%s: base is gone", cfg->area[i].tag);
             continue;
@@ -821,7 +821,7 @@ static int baseline_server(const Config *cfg, State *st)
             return -1;
         if (sa->gen > 0 || sa->hold)
             continue;
-        rc = base_open(&base, cfg->area[i].path, cfg->squishuser, cfg->jamuser, 0);
+        rc = base_open(&base, cfg->area[i].path, cfg->squishuser, cfg->jamuser, cfg->msguser, 0);
         if (rc == 2)
             continue;
         if (rc != 0) {
@@ -871,7 +871,7 @@ static int note_local_cursor(const Config *cfg, const CfgArea *area, StArea *sa)
         return 0;
     if (sa->gen == 0 && sa->peergen == 0 && sa->updated < 0)
         return 0;
-    rc = base_open(&base, area->path, cfg->squishuser, cfg->jamuser, 0);
+    rc = base_open(&base, area->path, cfg->squishuser, cfg->jamuser, cfg->msguser, 0);
     if (rc == 2)
         return 0;
     if (rc != 0) {
@@ -1323,11 +1323,12 @@ static void state_drop_unconfigured(State *st, const Config *cfg)
     state_prune(st, state_tag_configured, (void *)cfg);
 }
 
-/* The folder that holds the base is still there, but neither a Squish
- * pair (.sqd and .sqi) nor a JAM pair (.jhr and .jdx) is. That is an
- * unsubscribed echo, not a missing disk. A missing folder is left
- * alone: the path may be a drive that is not mounted. A JAM area is
- * not unsubscribed merely because it has no .sqd. */
+/* The folder that holds the base is still there, but there is no
+ * Squish pair (.sqd and .sqi), no JAM pair (.jhr and .jdx), and no Msg
+ * directory of *.msg. That is an unsubscribed echo, not a missing disk.
+ * A missing folder is left alone: the path may be a drive that is not
+ * mounted. A JAM area is not unsubscribed merely because it has no .sqd,
+ * and a Msg area is not unsubscribed merely because it has no .sqd. */
 static int base_unsubscribed(const char *base)
 {
     return base_present(base) == 0;
@@ -1382,7 +1383,7 @@ int cmd_show(const Config *cfg)
         uint32_t msgno = 0;
         char msgid[LRP_MSGID];
         int64_t date = -1;
-        if (base_open(&base, cfg->area[i].path, cfg->squishuser, cfg->jamuser, 0) != 0)
+        if (base_open(&base, cfg->area[i].path, cfg->squishuser, cfg->jamuser, cfg->msguser, 0) != 0)
             continue;
         if (base_read_lastread(&base, &msgno, NULL) != 0)
             log_debug(1, "%s: cannot read lastread", cfg->area[i].tag);

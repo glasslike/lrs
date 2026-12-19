@@ -22,6 +22,7 @@ add_executable(lrs
     src/config.c
     src/squish.c
     src/jam.c
+    src/msg.c
     src/base.c
     src/lrpfile.c
     src/state.c

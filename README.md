@@ -17,7 +17,7 @@ mail. `lrs` stays out of that. After the toss and before the mailer
 session it only lines up the lastreads: where you stopped on one end of
 the link, the cursor on the other end follows, when that reading wins.
 
-Squish and JAM are supported for now, and they may be used independently
+Squish, JAM and Msg are supported, and they may be used independently
 on both ends. Any other third-party editor, not GoldED, that cannot run
 `lrs` can embed the client half and keep its own base. The contract it
 has to meet is [lrp](#lrp--lastread-sync-protocol), later in this manual.
@@ -49,8 +49,9 @@ that, in outbound: `sNNNNNNN.lrs` from the node, `cNNNNNNN.lrs` from the
 point. While the mailer holds the `.bsy`, `lrs` leaves the flow file
 alone: it is already open.
 
-`lrs` writes only the lastread. Squish high-water and JAM `HighReadMsg`
-stay with the editor. A message with no MSGID is not a cursor and is
+`lrs` writes only the lastread. Squish high-water, JAM `HighReadMsg`, and
+the high-water mark GoldED and HPT keep in `1.msg` stay with the editor
+and the tosser. A message with no MSGID is not a cursor and is
 not sent to the other end.
 
 The clocks on the node and on the point are better kept in step. If both
@@ -100,18 +101,22 @@ that line out.
 | `outbound` | Where `lrs` puts its snapshot and the flow line. |
 | `state` | The program's memory, `lrs.state`. The editor does not read it. |
 | `log` | If set, the log is also appended to a file. |
-| `debuglog` | Verbosity. Absent, `no`, or `0` writes no debug line. A number is that level and every quieter one. `1` logs file operations: lookups and opens of `.sqd` and `.sqi`, and each `.sql` as one line of every slot and its lastread, with a star on `squishuser`. `yes`, or a bare key, is the maximum level, so it also includes debug lines added later. Debug lines are appended only to the `log` file, never printed. |
+| `debuglog` | Verbosity. Absent, `no`, or `0` writes no debug line. A number is that level and every quieter one. `1` logs file operations: lookups and opens of `.sqd` and `.sqi`, each `.sql` as one line of every slot and its lastread (a star on `squishuser`), and a Msg `lastread` the same way (a star on `msguser`). `yes`, or a bare key, is the maximum level, so it also includes debug lines added later. Debug lines are appended only to the `log` file, never printed. |
 | `echodir` | Where the bases live. A short `echoarea` line means `echodir/<tag>`. |
 | `squishuser` | Which Squish user is ours. GoldED's squish user number. Default 0, the first. |
 | `jamuser` | The GoldED name stored in a JAM `.jlr`. |
+| `msguser` | Which slot in a Msg area's `lastread` is ours. GoldED's FIDOUSERNO. Default 0, the first. HPT does not keep this cursor. |
 | `server yes` | Node only. Without this line the machine is the point and sends `c` files. |
 | `[areas]` | From here to the end of the file, the echo list. |
 
 An echo is `echoarea TAG` or `echoarea TAG path`. The path is the base
-name without `.sqd` or `.jhr`. Whichever complete pair is on disk gets
-opened: Squish (`.sqd` and `.sqi`) or JAM (`.jhr` and `.jdx`). Both pairs
-for one name are logged and left alone. New lines are appended under
-`[areas]`. Nothing above that header is rewritten.
+name without `.sqd` or `.jhr`. Whichever base is on disk gets opened:
+Squish (`.sqd` and `.sqi`), JAM (`.jhr` and `.jdx`), or Msg (the path is
+a directory of `1.msg`, `2.msg`, … plus GoldED's `lastread`). Msg is
+HPT's `-b Msg`. GoldED calls that directory a Fido area and reads the
+header as Opus or as FTS-1; the cursor file is the same either way.
+Two formats for one name are logged and left alone. New lines are
+appended under `[areas]`. Nothing above that header is rewritten.
 
 That name match is a limit of fully automatic setup (the comfortable
 default): the base file stem must equal the echo tag, letter case
@@ -119,8 +124,12 @@ aside, or the node will not pick the echo up when the point first
 lists that tag. Manual config is fine as before — list the echo with
 an explicit `echoarea TAG path` when the files are named differently.
 
-On the point, `sync` picks up new `.sqd` and `.jhr` files in `echodir`
-and asks the node about those cursors in the same pass. On the node an
+On the point, `sync` picks up new `.sqd` and `.jhr` files, and Msg
+directories, in `echodir`
+and asks the node about those cursors in the same pass. A subdirectory
+that is not a Msg area is not an echo. It is a folder of bases: `.sqd`
+and `.jhr` one level inside it are picked up, and the config line keeps
+that path. Files inside a Msg area stay messages. On the node an
 echo appears only when the point named its tag and the base is already
 there. A tag missing from the point's newest snapshot leaves the node's
 config. The base on disk stays. If the directory that should hold the
@@ -137,7 +146,7 @@ GoldED creates the single record, or once you set `jamuser`. A record
 ## lrp — lastread sync protocol
 
 The rest is how to talk to the node when your own editor does not keep
-mail in Squish or JAM. Only the snapshot file crosses the link. Message
+mail in Squish, JAM or Msg. Only the snapshot file crosses the link. Message
 numbers, high-water, and how the base sits on disk stay at home.
 
 The node runs ordinary `lrs` with `server yes`. The editor embeds the
@@ -482,8 +491,8 @@ the running again and can lose to a newer snapshot.
 A disk error is different. The pass stops, the snapshot stays in
 inbound, and we try again.
 
-Squish high-water and JAM `HighReadMsg` do not move. Your editor moves
-only the lastread too.
+Squish high-water, JAM `HighReadMsg`, and the high-water mark in `1.msg`
+do not move. Your editor moves only the lastread too.
 
 ## Which echoes stay in sync
 
@@ -567,8 +576,8 @@ start of the pass.
 ## Base operations
 
 This part is for someone embedding the protocol in their own editor.
-The names below are actions, not `lrs` functions. On the node, Squish
-and JAM do the same thing. The message number does not leave the machine.
+The names below are actions, not `lrs` functions. On the node, Squish,
+JAM and Msg do the same thing. The message number does not leave the machine.
 
 ```
 identity(message) -> msgid[<=200], date, or "no msgid"
@@ -607,7 +616,7 @@ and its own memory from [Local store of the instance](#local-store-of-the-instan
 
 ## What a third-party client does not take from the node
 
-Squish and JAM files, message numbers, high-water, the user CRC: that
+Squish, JAM and Msg files, message numbers, high-water, the user CRC: that
 is the node's business. It does not walk its echo directory. An
 `lrs.state` file is not required either. Memory can live anywhere, as
 long as the fields are the same as in [Local store of the instance](#local-store-of-the-instance).

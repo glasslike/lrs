@@ -506,37 +506,6 @@ static int index_prepare(Sq *sq)
     return 0;
 }
 
-static int month_num(const char *s)
-{
-    static const char *names = "JanFebMarAprMayJunJulAugSepOctNovDec";
-    int i;
-    for (i = 0; i < 12; i++) {
-        if (tolower((unsigned char)s[0]) == tolower((unsigned char)names[i * 3])
-            && tolower((unsigned char)s[1]) == tolower((unsigned char)names[i * 3 + 1])
-            && tolower((unsigned char)s[2]) == tolower((unsigned char)names[i * 3 + 2]))
-            return i + 1;
-    }
-    return 0;
-}
-
-/* GoldED writes ftsc_date as "DD Mon YY  HH:MM:SS". Two-digit years
- * follow the DOS range the stamp itself uses: 80-99 are 1980-1999. */
-static int64_t parse_ftsc(const char *s)
-{
-    int day, year, hour, min, sec, month;
-    char mon[4];
-    if (sscanf(s, "%d %3s %d %d:%d:%d", &day, mon, &year, &hour, &min, &sec) != 6)
-        return -1;
-    month = month_num(mon);
-    if (!month)
-        return -1;
-    if (year < 80)
-        year += 2000;
-    else if (year < 100)
-        year += 1900;
-    return ymd_hms_unix(year, month, day, hour, min, sec);
-}
-
 /* hpt uses the packed date_written at byte 164. The 20-byte FTSC
  * string at byte 218 is only the tosser's copy, and only when the
  * packed stamp is zero. */
@@ -561,56 +530,6 @@ static int64_t date_of_header(const unsigned char *hdr)
     memcpy(ftsc, hdr + 218, 20);
     ftsc[20] = '\0';
     return parse_ftsc(ftsc);
-}
-
-/*
- * GoldED ScanLine: the keyword runs up to a space or a colon, "MSGID"
- * is matched with case, then a colon is skipped and so is whitespace.
- * The value is the rest of the kludge. The first MSGID wins, which is
- * what GoldED ends up with because it walks the lines from the end
- * and each one overwrites the previous.
- */
-static int extract_msgid(const unsigned char *ctl, size_t len, char *out, size_t cap)
-{
-    size_t i = 0;
-    if (cap == 0)
-        return -1;
-    out[0] = '\0';
-    while (i < len) {
-        size_t key;
-        size_t val;
-        size_t n;
-        if (ctl[i] != 0x01) {
-            i++;
-            continue;
-        }
-        i++;
-        key = i;
-        while (i < len && ctl[i] != ' ' && ctl[i] != ':' && ctl[i] != 0x01 && ctl[i] != 0)
-            i++;
-        if ((i - key) == 5 && memcmp(ctl + key, "MSGID", 5) == 0) {
-            if (i < len && ctl[i] == ':')
-                i++;
-            while (i < len && (ctl[i] == ' ' || ctl[i] == '\t'))
-                i++;
-            val = i;
-            while (i < len && ctl[i] != 0x01 && ctl[i] != '\r' && ctl[i] != '\n' && ctl[i] != 0)
-                i++;
-            while (i > val && (ctl[i - 1] == ' ' || ctl[i - 1] == '\t'))
-                i--;
-            n = i - val;
-            if (n > 200)
-                n = 200;
-            if (n + 1 > cap)
-                n = cap - 1;
-            memcpy(out, ctl + val, n);
-            out[n] = '\0';
-            return out[0] ? 0 : -1;
-        }
-        while (i < len && ctl[i] != 0x01 && ctl[i] != 0)
-            i++;
-    }
-    return -1;
 }
 
 /* 0: header and control were read. 1: this record is not a normal
@@ -651,7 +570,7 @@ static int read_frame(FILE *sqd, uint32_t offset, char *msgid, size_t cap, int64
     }
     ctl[ctlsize] = 0;
     if (msgid && cap)
-        extract_msgid(ctl, ctlsize, msgid, cap);
+        kludge_msgid(ctl, ctlsize, msgid, cap);
     free(ctl);
     return 0;
 }

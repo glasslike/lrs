@@ -23,7 +23,8 @@ English version: [README.md](README.md).
 которому он общается с нодой, — [lrp](#lrp--lastread-sync-protocol) дальше
 в этом руководстве. На ноде по-прежнему стоит `lrs`.
 
-Как собрать программу: [BUILD.md](BUILD.md).
+Как собрать программу: [BUILD.md](BUILD.md). История изменений:
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Запуск
 

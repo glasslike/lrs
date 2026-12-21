@@ -15,6 +15,10 @@ typedef struct Config {
     /* GoldED user name for a JAM .jlr record. Empty: use the only
      * live record. Several records and no name is not guessed. */
     char jamuser[80];
+    /* GoldED FIDOUSERNO: which 2-byte slot in a Msg area's lastread
+     * file is ours. HPT writes the *.msg files and does not keep this
+     * cursor. Default 0, the first slot, same as squishuser. */
+    int msguser;
     char inbound[LRP_PATH];
     char outbound[LRP_PATH];
     /* Computed in config_load. Not read from the config file.
@@ -26,15 +30,23 @@ typedef struct Config {
     char state[LRP_PATH];
     /* Optional. Empty means log_msg writes only to stderr. */
     char log[LRP_PATH];
+    /* Optional GoldED SCANTHIS list. Empty unless the config names a
+     * path: the same file hpt fills from ImportLog. When a lastread
+     * number actually changes, that echo's tag is appended, one tag
+     * per line. GoldED reads the file as text and deletes it after
+     * scanning those echoes. A cursor that is only parked (base busy,
+     * message not tossed yet, JAM user unknown) is not listed until
+     * the run that stores it. */
+    char scanthis[LRP_PATH];
     /* Debug verbosity threshold. 0 when the key is absent, 0, no, or
      * off. A number is that threshold. yes, on, or a bare debuglog is
      * LRS_DEBUG_MAX, every debug line. A line is logged when its level
      * is no greater than this number. */
     int debuglog;
-    /* Directory of Squish or JAM bases named after their echotag.
+    /* Directory of Squish, JAM or Msg bases named after their echotag.
      * echoarea with only a tag means echodir/tag. Import appends to
      * the config file when a snapshot names a base that is physically
-     * here. The format is whichever pair of files is on disk. */
+     * here. Squish and JAM are file pairs; Msg is the directory itself. */
     char echodir[LRP_PATH];
     /* Path of the config file itself, so import can append an echoarea. */
     char file[LRP_PATH];
@@ -65,8 +77,10 @@ int config_has_area(const Config *cfg, const char *tag);
  * back in front of them. Blank lines inside that block are removed, so
  * a hand edit does not leave a growing gap.
  * Returns 0 when the line was added, 1 when no base of that tag is in
- * echodir (or both Squish and JAM are present), 2 when the tag is
- * already configured, -1 on error.
+ * echodir (or more than one format or place is present), 2 when the tag is
+ * already configured, -1 on error. A Squish or JAM file one level inside
+ * a subdirectory that is not a Msg area counts; the line then carries
+ * that path.
  */
 int config_adopt_area(Config *cfg, const char *tag);
 
@@ -74,9 +88,12 @@ int config_adopt_area(Config *cfg, const char *tag);
  * Returns 0, or -1 if the file could not be rewritten. */
 int config_forget_area(Config *cfg, const char *tag);
 
-/* Append an echoarea line for every *.sqd or *.jhr in echodir that is not listed
- * yet. The point does this on import so a rescanned base is picked up
- * without being typed in. Returns 0, or -1 if echodir cannot be read. */
+/* Append an echoarea line for every base in echodir that is not listed
+ * yet: a *.sqd or *.jhr in echodir itself, a Msg directory there, and a
+ * *.sqd or *.jhr one level inside a subdirectory that is not a Msg area.
+ * That subdirectory is not an echo. The point does this on import so a
+ * rescanned base is picked up without being typed in. Returns 0, or
+ * -1 if echodir cannot be read. */
 int config_discover(Config *cfg);
 
 #endif

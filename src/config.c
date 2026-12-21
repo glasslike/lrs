@@ -1,4 +1,5 @@
 #include "config.h"
+#include "msg.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -83,21 +84,50 @@ int config_has_area(const Config *cfg, const char *tag)
     return 0;
 }
 
-/* Locate echodir/<tag> as a Squish or a JAM base. The stored path has
- * no extension. On a case-sensitive disk the tag in a snapshot may not
- * match the filename's case, so a miss falls back to a scan and returns
- * the name that is actually on disk. Both formats for one tag is not a
- * choice: return 2 and leave the echo unconfigured. */
+/* How many of Squish, JAM and Msg were recognised. Msg is the
+ * directory itself; the other two are files beside that name. */
+static int count_kinds(int squish, int jam, int msg)
+{
+    return (squish ? 1 : 0) + (jam ? 1 : 0) + (msg ? 1 : 0);
+}
+
+/* 0 stored the first place this format was seen. 2 the same format is
+ * already recorded somewhere else, so the tag is ambiguous. -1 the path
+ * does not fit. */
+static int remember_base(char *dst, size_t cap, int *saw, const char *path)
+{
+    if (*saw)
+        return 2;
+    if (!path || snprintf(dst, cap, "%s", path) >= (int)cap)
+        return -1;
+    *saw = 1;
+    return 0;
+}
+
+/* Locate echodir/<tag> as a Squish, JAM or Msg base. The stored path
+ * has no extension: for Squish and JAM it is the stem of the files, for
+ * Msg it is the directory of N.msg. On a case-sensitive disk the tag in
+ * a snapshot may not match the filename's case, so a miss falls back to
+ * a scan and returns the name that is actually on disk.
+ *
+ * A subdirectory of echodir that is not itself a Msg area is a folder
+ * of bases, not an echo. Squish and JAM files one level inside it
+ * (echodir/group/<tag>.sqd) count. The folder is not walked when it is
+ * a Msg area: its contents are messages. Two places or two formats for
+ * one tag are not a choice: return 2 and leave the echo unconfigured.
+ * An exact echodir/<tag> wins without that scan. */
 static int find_base(const char *dir, const char *tag, char *base, size_t cap)
 {
     char sqd[LRP_PATH];
     char jhr[LRP_PATH];
+    char hit_sq[LRP_PATH];
+    char hit_jam[LRP_PATH];
+    char hit_msg[LRP_PATH];
     StrList names;
     size_t i;
     int saw_sq = 0;
     int saw_jam = 0;
-    char stem_sq[LRP_TAG];
-    char stem_jam[LRP_TAG];
+    int saw_msg;
     if (!dir || !dir[0] || !tag_ok(tag))
         return -1;
     if (path_join(base, cap, dir, tag) != 0)
@@ -108,17 +138,22 @@ static int find_base(const char *dir, const char *tag, char *base, size_t cap)
         return -1;
     saw_sq = path_exists(sqd);
     saw_jam = path_exists(jhr);
-    /* Adoption accepts either file. Both results are logged, including
-     * a JAM base whose .sqd is absent. */
-    if (saw_sq || saw_jam) {
-        log_debug(1, "%s: %s, %s: %s",
+    saw_msg = msg_area(base);
+    if (saw_msg < 0)
+        return -1;
+    /* Adoption accepts either file of a pair, and a Msg directory.
+     * Every result is logged, including a base whose other files are absent. */
+    if (saw_sq || saw_jam || saw_msg) {
+        log_debug(1, "%s: %s, %s: %s, %s: %s",
             sqd, saw_sq ? "found" : "no file",
-            jhr, saw_jam ? "found" : "no file");
-        return (saw_sq && saw_jam) ? 2 : 0;
+            jhr, saw_jam ? "found" : "no file",
+            base, saw_msg ? "msg area" : "not a msg area");
+        return count_kinds(saw_sq, saw_jam, saw_msg) > 1 ? 2 : 0;
     }
     memset(&names, 0, sizeof names);
-    stem_sq[0] = '\0';
-    stem_jam[0] = '\0';
+    hit_sq[0] = '\0';
+    hit_jam[0] = '\0';
+    hit_msg[0] = '\0';
     if (dir_list(dir, &names) != 0) {
         log_debug(1, "%s: no file, %s: no file", sqd, jhr);
         strlist_free(&names);
@@ -126,35 +161,110 @@ static int find_base(const char *dir, const char *tag, char *base, size_t cap)
     }
     for (i = 0; i < names.n; i++) {
         char stem[LRP_TAG];
+        char path[LRP_PATH];
         int jam = 0;
+        int rc;
         if (!is_base_name(names.item[i], stem, sizeof stem, &jam))
             continue;
         if (str_icmp(stem, tag) != 0)
             continue;
-        if (jam) {
-            saw_jam = 1;
-            snprintf(stem_jam, sizeof stem_jam, "%s", stem);
-        } else {
-            saw_sq = 1;
-            snprintf(stem_sq, sizeof stem_sq, "%s", stem);
+        if (path_join(path, sizeof path, dir, stem) != 0) {
+            strlist_free(&names);
+            return -1;
+        }
+        rc = remember_base(jam ? hit_jam : hit_sq, LRP_PATH, jam ? &saw_jam : &saw_sq, path);
+        if (rc != 0) {
+            strlist_free(&names);
+            if (rc == 2)
+                log_debug(1, "%s: no file, %s: no file, more than one base for %s",
+                    sqd, jhr, tag);
+            return rc;
         }
     }
     strlist_free(&names);
-    /* The exact names missed. saw_sq here means a different case of
-     * the same tag was found by the scan. */
-    if (saw_sq && saw_jam) {
-        log_debug(1, "%s: no file, %s: no file, found %s.sqd and %s.jhr",
-            sqd, jhr, stem_sq, stem_jam);
+    memset(&names, 0, sizeof names);
+    if (dir_list_subdirs(dir, &names) != 0) {
+        strlist_free(&names);
+        return -1;
+    }
+    for (i = 0; i < names.n; i++) {
+        char path[LRP_PATH];
+        StrList files;
+        size_t k;
+        int area;
+        if (path_join(path, sizeof path, dir, names.item[i]) != 0) {
+            strlist_free(&names);
+            return -1;
+        }
+        area = msg_area(path);
+        if (area < 0) {
+            strlist_free(&names);
+            return -1;
+        }
+        /* The subdirectory is the area. Do not read its messages as
+         * another layer of bases. */
+        if (area) {
+            int rc;
+            if (str_icmp(names.item[i], tag) != 0)
+                continue;
+            rc = remember_base(hit_msg, sizeof hit_msg, &saw_msg, path);
+            if (rc != 0) {
+                strlist_free(&names);
+                if (rc == 2)
+                    log_debug(1, "%s: no file, %s: no file, more than one base for %s",
+                        sqd, jhr, tag);
+                return rc;
+            }
+            continue;
+        }
+        memset(&files, 0, sizeof files);
+        if (dir_list(path, &files) != 0) {
+            strlist_free(&files);
+            strlist_free(&names);
+            return -1;
+        }
+        for (k = 0; k < files.n; k++) {
+            char stem[LRP_TAG];
+            char full[LRP_PATH];
+            int jam = 0;
+            int rc;
+            if (!is_base_name(files.item[k], stem, sizeof stem, &jam))
+                continue;
+            if (str_icmp(stem, tag) != 0)
+                continue;
+            if (path_join(full, sizeof full, path, stem) != 0) {
+                strlist_free(&files);
+                strlist_free(&names);
+                return -1;
+            }
+            rc = remember_base(jam ? hit_jam : hit_sq, LRP_PATH,
+                jam ? &saw_jam : &saw_sq, full);
+            if (rc != 0) {
+                strlist_free(&files);
+                strlist_free(&names);
+                if (rc == 2)
+                    log_debug(1, "%s: no file, %s: no file, more than one base for %s",
+                        sqd, jhr, tag);
+                return rc;
+            }
+        }
+        strlist_free(&files);
+    }
+    strlist_free(&names);
+    /* The exact names missed. A hit here is a different case of the
+     * same tag, or the tag's files living in a subdirectory. */
+    if (count_kinds(saw_sq, saw_jam, saw_msg) > 1) {
+        log_debug(1, "%s: no file, %s: no file, more than one base for %s",
+            sqd, jhr, tag);
         return 2;
     }
-    if (!saw_sq && !saw_jam) {
-        log_debug(1, "%s: no file, %s: no file", sqd, jhr);
+    if (!saw_sq && !saw_jam && !saw_msg) {
+        log_debug(1, "%s: no file, %s: no file, %s: not a msg area", sqd, jhr, base);
         return 1;
     }
-    if (path_join(base, cap, dir, saw_jam ? stem_jam : stem_sq) != 0)
+    if (snprintf(base, cap, "%s", saw_msg ? hit_msg : (saw_jam ? hit_jam : hit_sq)) >= (int)cap)
         return -1;
-    log_debug(1, "%s: no file, %s: no file, found %s.%s",
-        sqd, jhr, base, saw_sq ? "sqd" : "jhr");
+    log_debug(1, "%s: no file, %s: no file, found %s", sqd, jhr, base);
     return 0;
 }
 
@@ -469,8 +579,8 @@ fail_rows:
 int config_adopt_area(Config *cfg, const char *tag)
 {
     char base[LRP_PATH];
+    char direct[LRP_PATH];
     char line[LRP_LINE];
-    const char *stem;
     int found;
     if (!cfg)
         return -1;
@@ -486,7 +596,7 @@ int config_adopt_area(Config *cfg, const char *tag)
     }
     found = find_base(cfg->echodir, tag, base, sizeof base);
     if (found == 2) {
-        log_msg("%s: both Squish and JAM bases in %s, not added", tag, cfg->echodir);
+        log_msg("%s: more than one base in %s, not added", tag, cfg->echodir);
         return 1;
     }
     if (found != 0) {
@@ -496,11 +606,13 @@ int config_adopt_area(Config *cfg, const char *tag)
             log_msg("%s: no base in %s", tag, cfg->echodir);
         return found < 0 ? -1 : 1;
     }
-    /* Same spelling as the directory entry: the short form reloads.
-     * A case difference needs the explicit path, or the next load on a
-     * case-sensitive disk would look for the tag and miss the file. */
-    stem = path_base(base);
-    if (strcmp(stem, tag) == 0) {
+    /* The short form means echodir/<tag> on the next load. That is
+     * right only when the base really is that path. A different case,
+     * or a Squish/JAM file inside a subdirectory, needs the path written
+     * out, or the next load would look beside echodir and miss the file. */
+    if (path_join(direct, sizeof direct, cfg->echodir, tag) != 0)
+        return -1;
+    if (strcmp(base, direct) == 0) {
         if (snprintf(line, sizeof line, "echoarea %s", tag) >= (int)sizeof line)
             return -1;
     } else if (snprintf(line, sizeof line, "echoarea %s %s", tag, base) >= (int)sizeof line) {
@@ -543,6 +655,66 @@ int config_discover(Config *cfg)
             strlist_free(&names);
             return -1;
         }
+    }
+    strlist_free(&names);
+    /* A Msg area is a subdirectory. Any other subdirectory is a folder
+     * of Squish and JAM files, not an echo of its own. */
+    memset(&names, 0, sizeof names);
+    if (dir_list_subdirs(cfg->echodir, &names) != 0) {
+        log_msg("cannot read echodir %s", cfg->echodir);
+        strlist_free(&names);
+        return -1;
+    }
+    for (i = 0; i < names.n; i++) {
+        char path[LRP_PATH];
+        StrList files;
+        size_t k;
+        int area;
+        int rc;
+        if (path_join(path, sizeof path, cfg->echodir, names.item[i]) != 0) {
+            strlist_free(&names);
+            return -1;
+        }
+        area = msg_area(path);
+        if (area < 0) {
+            strlist_free(&names);
+            return -1;
+        }
+        /* A Msg area is the echo. Its name is the tag, and the files
+         * inside it are messages, so they are not another scan. */
+        if (area) {
+            if (!tag_ok(names.item[i]) || config_has_area(cfg, names.item[i]))
+                continue;
+            rc = config_adopt_area(cfg, names.item[i]);
+            if (rc < 0) {
+                strlist_free(&names);
+                return -1;
+            }
+            continue;
+        }
+        /* Any other subdirectory is a folder of Squish and JAM bases.
+         * The folder name is not an echo. */
+        memset(&files, 0, sizeof files);
+        if (dir_list(path, &files) != 0) {
+            log_msg("cannot read echodir %s", path);
+            strlist_free(&files);
+            strlist_free(&names);
+            return -1;
+        }
+        for (k = 0; k < files.n; k++) {
+            char stem[LRP_TAG];
+            if (!is_base_name(files.item[k], stem, sizeof stem, NULL))
+                continue;
+            if (config_has_area(cfg, stem))
+                continue;
+            rc = config_adopt_area(cfg, stem);
+            if (rc < 0) {
+                strlist_free(&files);
+                strlist_free(&names);
+                return -1;
+            }
+        }
+        strlist_free(&files);
     }
     strlist_free(&names);
     return 0;
@@ -662,6 +834,8 @@ int config_load(const char *path, Config *cfg)
             snprintf(cfg->peer, sizeof cfg->peer, "%s", val);
         else if (strcmp(line, "squishuser") == 0)
             cfg->squishuser = atoi(val);
+        else if (strcmp(line, "msguser") == 0)
+            cfg->msguser = atoi(val);
         else if (strcmp(line, "jamuser") == 0) {
             if (strlen(val) >= sizeof cfg->jamuser) {
                 log_msg("%s:%d: jamuser is too long", path, lineno);
@@ -680,6 +854,17 @@ int config_load(const char *path, Config *cfg)
         /* Optional. Absent or empty: no log file is opened. */
         else if (strcmp(line, "log") == 0)
             snprintf(cfg->log, sizeof cfg->log, "%s", val);
+        /* Optional. Absent or empty: GoldED's scan list is not touched.
+         * A truncated path would append the tag to the wrong file. */
+        else if (strcmp(line, "scanthis") == 0) {
+            if (strlen(val) >= sizeof cfg->scanthis) {
+                log_msg("%s:%d: scanthis is too long", path, lineno);
+                fclose(fp);
+                config_free(cfg);
+                return -1;
+            }
+            snprintf(cfg->scanthis, sizeof cfg->scanthis, "%s", val);
+        }
         /* yes/on is the ceiling, so it stays "every debug line" when a
          * higher level is added. no/off is 0. A number is that threshold
          * and nothing above it. */
@@ -754,6 +939,11 @@ int config_load(const char *path, Config *cfg)
     }
     if (cfg->squishuser < 0) {
         log_msg("squishuser must be >= 0");
+        config_free(cfg);
+        return -1;
+    }
+    if (cfg->msguser < 0) {
+        log_msg("msguser must be >= 0");
         config_free(cfg);
         return -1;
     }

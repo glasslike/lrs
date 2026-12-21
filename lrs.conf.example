@@ -1,7 +1,9 @@
 # lrs — last read sync between a node and its point.
 # Lines starting with # are comments. Paths may be quoted if they contain spaces.
 # The area path is the base name without an extension. An echo may be
-# Squish (.sqd .sqi .sql) or JAM (.jhr .jdx .jlr). The two sides of the
+# Squish (.sqd .sqi .sql), JAM (.jhr .jdx .jlr), or Msg (a directory of
+# N.msg plus GoldED's lastread). HPT calls that directory -b Msg.
+# GoldED calls it a Fido area, Opus or FTS-1. The two sides of the
 # link do not have to use the same format, and one machine may mix them.
 
 # This machine's FTN address. It is written into every .lrs file as "from".
@@ -30,6 +32,13 @@ squishuser 0
 # name is set.
 # jamuser Sysop
 
+# Which 2-byte slot in a Msg area's lastread file is ours. GoldED's
+# FIDOUSERNO, zero by default: the first word in the file. HPT writes
+# the *.msg files and does not keep this cursor. The word is the
+# message number, so 5 means 5.msg. 1.msg is left alone: that is where
+# GoldED and HPT keep the high water, not the cursor.
+# msguser 0
+
 # Where the mailer drops received files. Sync reads *.lrs from here
 # after the tosser has run, then deletes the ones it accepted.
 inbound D:\fido\inbound
@@ -54,18 +63,34 @@ log D:\fido\lrs.log
 # Optional verbosity. Absent, 0, or no: no debug lines. A number is that
 # level and every quieter one. 1 is file operations, one line per file:
 # lookup and open of .sqd and .sqi, and each .sql read as one line of
-# every slot and its lastread; the star marks squishuser. These lines
+# every slot and its lastread; the star marks squishuser. A Msg
+# lastread is the same kind of line, and the star marks msguser. These lines
 # go only to the log file, not to the screen, and only when log is set.
 # yes, or a bare debuglog, is every level,
 # including ones added later.
 # debuglog 1
 
+# Optional. GoldED's SEMAPHORE SCANTHIS file, the same path as hpt
+# ImportLog. When a sync changes a lastread number, that echo's tag is
+# appended on its own line so GoldED scans the echo and shows the new
+# cursor. An echo with no new mail is not in hpt's list, and the area
+# list would otherwise keep the cursor from the previous scan.
+# No line, or an empty path: the file is not touched.
+# If the file is busy, the tag is left out of this run. The cursor is
+# still written and the sync still succeeds. A cursor that could not
+# be stored yet (the base is open, the message is not in the base, the
+# JAM user is unknown) is not listed until the run that stores it.
+# scanthis D:\fido\flags\scan_this.flg
+
 # Directory of echo bases. A short echoarea line uses echodir/<tag>
-# as the base name, without .sqd or .jhr. lrs opens whichever complete
-# pair is there. Both pairs for one tag are left unused.
-# On the point, lrs sync appends an echoarea line for every *.sqd or
-# *.jhr here
-# that is not listed yet and, in the same run, queues one snapshot that
+# as the base name, without .sqd or .jhr. For Msg that path is the
+# directory. lrs opens whichever base is there. Two formats for one
+# tag, or the same tag in two places, are left unused.
+# On the point, lrs sync appends an echoarea line for every *.sqd,
+# *.jhr or Msg directory here, and for a *.sqd or *.jhr one level inside
+# a subdirectory that is not a Msg area. That subdirectory is not itself
+# an echo. A line is added when the base is not listed yet and, in the
+# same run, one snapshot is queued that
 # asks the node for those positions. It also appends a tag that arrived
 # in the node's snapshot when that base is here. On the node (server yes),
 # sync appends a tag only when the point's snapshot names a base

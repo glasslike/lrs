@@ -213,6 +213,102 @@ int path_exists(const char *path)
 #endif
 }
 
+int path_is_dir(const char *path)
+{
+#ifdef _WIN32
+    DWORD a;
+    if (!path || !*path)
+        return 0;
+    a = GetFileAttributesA(path);
+    if (a == INVALID_FILE_ATTRIBUTES)
+        return 0;
+    return (a & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+#else
+    struct stat st;
+    if (!path || !*path)
+        return 0;
+    if (stat(path, &st) != 0)
+        return 0;
+    return S_ISDIR(st.st_mode) ? 1 : 0;
+#endif
+}
+
+static int ftsc_month(const char *s)
+{
+    static const char *names = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    int i;
+    for (i = 0; i < 12; i++) {
+        if (tolower((unsigned char)s[0]) == tolower((unsigned char)names[i * 3])
+            && tolower((unsigned char)s[1]) == tolower((unsigned char)names[i * 3 + 1])
+            && tolower((unsigned char)s[2]) == tolower((unsigned char)names[i * 3 + 2]))
+            return i + 1;
+    }
+    return 0;
+}
+
+int64_t parse_ftsc(const char *s)
+{
+    int day, year, hour, min, sec, month;
+    char mon[4];
+    if (!s)
+        return -1;
+    if (sscanf(s, "%d %3s %d %d:%d:%d", &day, mon, &year, &hour, &min, &sec) != 6)
+        return -1;
+    month = ftsc_month(mon);
+    if (!month)
+        return -1;
+    if (year < 80)
+        year += 2000;
+    else if (year < 100)
+        year += 1900;
+    return ymd_hms_unix(year, month, day, hour, min, sec);
+}
+
+int kludge_msgid(const unsigned char *ctl, size_t len, char *out, size_t cap)
+{
+    size_t i = 0;
+    if (!out || cap == 0)
+        return -1;
+    out[0] = '\0';
+    if (!ctl)
+        return -1;
+    while (i < len) {
+        size_t key;
+        size_t val;
+        size_t n;
+        if (ctl[i] != 0x01) {
+            i++;
+            continue;
+        }
+        i++;
+        key = i;
+        while (i < len && ctl[i] != ' ' && ctl[i] != ':' && ctl[i] != 0x01 && ctl[i] != 0)
+            i++;
+        if ((i - key) == 5 && memcmp(ctl + key, "MSGID", 5) == 0) {
+            if (i < len && ctl[i] == ':')
+                i++;
+            while (i < len && (ctl[i] == ' ' || ctl[i] == '\t'))
+                i++;
+            val = i;
+            while (i < len && ctl[i] != 0x01 && ctl[i] != '\r' && ctl[i] != '\n' && ctl[i] != 0)
+                i++;
+            while (i > val && (ctl[i - 1] == ' ' || ctl[i - 1] == '\t'))
+                i--;
+            n = i - val;
+            if (n > 200)
+                n = 200;
+            if (n + 1 > cap)
+                n = cap - 1;
+            memcpy(out, ctl + val, n);
+            out[n] = '\0';
+            return out[0] ? 0 : -1;
+        }
+        while (i < len && ctl[i] != 0x01 && ctl[i] != 0)
+            i++;
+    }
+    return -1;
+}
+
 int path_mtime(const char *path, int64_t *mtime)
 {
 #ifdef _WIN32
@@ -690,6 +786,11 @@ int dir_list(const char *dir, StrList *names)
     if (h == INVALID_HANDLE_VALUE)
         return -1;
     do {
+        /* POSIX readdir below skips every name that starts with a dot.
+         * The same names are not bases here: a file ".echo.sqd" would
+         * otherwise be discovered on Windows and missed on Unix. */
+        if (fd.cFileName[0] == '.')
+            continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
             continue;
         if (strlist_add(names, fd.cFileName) != 0) {
@@ -712,8 +813,79 @@ int dir_list(const char *dir, StrList *names)
         return -1;
     errno = 0;
     while ((de = readdir(d)) != NULL) {
+        char path[LRP_PATH];
+        /* FindFirstFile on Windows already omits directories. readdir
+         * does not, so a directory named "echo.sqd" would be a Squish
+         * base on Unix and not on Windows. Stat it and skip it. A
+         * leading dot is not a base on either system. */
         if (de->d_name[0] == '.')
             continue;
+        if (path_join(path, sizeof path, dir, de->d_name) != 0
+            || path_is_dir(path)) {
+            errno = 0;
+            continue;
+        }
+        if (strlist_add(names, de->d_name) != 0) {
+            closedir(d);
+            return -1;
+        }
+        errno = 0;
+    }
+    if (errno != 0) {
+        closedir(d);
+        return -1;
+    }
+    closedir(d);
+#endif
+    if (names->n > 1)
+        qsort(names->item, names->n, sizeof(char *), name_cmp);
+    return 0;
+}
+
+int dir_list_subdirs(const char *dir, StrList *names)
+{
+#ifdef _WIN32
+    char pattern[LRP_PATH];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    if (snprintf(pattern, sizeof pattern, "%s\\*", dir) >= (int)sizeof pattern)
+        return -1;
+    h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE)
+        return -1;
+    do {
+        /* The POSIX loop skips every leading dot, including ".git".
+         * Listing those only on Windows would scan a different tree. */
+        if (fd.cFileName[0] == '.')
+            continue;
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            continue;
+        if (strlist_add(names, fd.cFileName) != 0) {
+            FindClose(h);
+            return -1;
+        }
+    } while (FindNextFileA(h, &fd));
+    if (GetLastError() != ERROR_NO_MORE_FILES) {
+        FindClose(h);
+        return -1;
+    }
+    FindClose(h);
+#else
+    DIR *d;
+    struct dirent *de;
+    d = opendir(dir);
+    if (!d)
+        return -1;
+    errno = 0;
+    while ((de = readdir(d)) != NULL) {
+        char path[LRP_PATH];
+        if (de->d_name[0] == '.')
+            continue;
+        if (path_join(path, sizeof path, dir, de->d_name) != 0
+            || !path_is_dir(path)) {
+            errno = 0;
+            continue;
+        }
         if (strlist_add(names, de->d_name) != 0) {
             closedir(d);
             return -1;

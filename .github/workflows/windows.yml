@@ -52,11 +52,17 @@ jobs:
             msystem: MINGW32
             # Acknowledged. MSYS2 is retiring 32-bit and names no successor.
             # win32 is the exe for 32-bit XP.
+            #
+            # mingw-w64-i686-cmake is now provided by cmake-bootstrap.
+            # Unlike the 64-bit cmake package, bootstrap does not depend
+            # on ninja. build-windows.sh configures with -G Ninja, and
+            # without this package cmake stops before it looks for gcc.
             deprecation: msystem-mingw32
             install: |
               git
               mingw-w64-i686-gcc
               mingw-w64-i686-cmake
+              mingw-w64-i686-ninja
               zip
     steps:
       - name: Checkout

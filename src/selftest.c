@@ -1651,6 +1651,242 @@ static void test_msg(void)
     expect(base_open(&b, base, 0, "", 0, 0) == -1, "msg and squish are refused");
 }
 
+/* GoldED's scan list is text. A CR from a Windows editor is not
+ * part of the echotag. */
+static void cr_strip(char *s)
+{
+    char *w;
+    const char *r;
+    if (!s)
+        return;
+    w = s;
+    for (r = s; *r; r++) {
+        if (*r != '\r')
+            *w++ = *r;
+    }
+    *w = '\0';
+}
+
+/* How many lines are exactly this tag. GoldED also accepts several
+ * tags on one line; this count is for the one-tag lines lrs writes. */
+static int tag_lines(const char *text, const char *tag)
+{
+    int n = 0;
+    const char *p;
+    size_t len;
+    if (!text || !tag)
+        return 0;
+    len = strlen(tag);
+    for (p = text; *p; p++) {
+        int at_line = p == text || p[-1] == '\n';
+        if (at_line && strncmp(p, tag, len) == 0 && (p[len] == '\0' || p[len] == '\n'))
+            n++;
+    }
+    return n;
+}
+
+static int scan_sync(const char *conf, const char *snap, uint32_t gen,
+    int64_t updated, const char *msgid)
+{
+    LrpFile file;
+    Config cfg;
+    int rc;
+    memset(&file, 0, sizeof file);
+    snprintf(file.from, sizeof file.from, "%s", "2:203/910.1");
+    /* seen 1: after a server baseline the node already has a generation,
+     * and seen 0 would keep the node's own cursor. */
+    if (add_echo(&file, "ONE", gen, 1, updated, 0, msgid) != 0) {
+        lrp_file_free(&file);
+        return -1;
+    }
+    if (write_snap(snap, &file) != 0) {
+        lrp_file_free(&file);
+        return -1;
+    }
+    lrp_file_free(&file);
+    if (config_load(conf, &cfg) != 0)
+        return -1;
+    rc = cmd_sync(&cfg);
+    config_free(&cfg);
+    return rc;
+}
+
+/* scanthis is off unless the config names a file. A changed lastread
+ * appends that tag beside whatever hpt already wrote, once, and a busy
+ * list does not fail the sync or change the bytes already there. */
+static void test_scanthis(void)
+{
+    const char *msg1 = "<1187509996@ddt.demos.su> 93d75b8f";
+    const char *msg2 = "FIRST 00000001";
+    const char *off_conf = "lrs-selftest/scanoff/node.conf";
+    const char *conf = "lrs-selftest/scan/node.conf";
+    const char *base = "lrs-selftest/scan/base/echo";
+    const char *list = "lrs-selftest/scan/scan.flg";
+    const char *plain =
+        "address 2:203/910\n"
+        "peer 2:203/910.1\n"
+        "server yes\n"
+        "inbound lrs-selftest/scan/in\n"
+        "outbound lrs-selftest/scan/out\n"
+        "state lrs-selftest/scan/node.state\n"
+        "echodir lrs-selftest/scan/echos\n"
+        "[areas]\n"
+        "echoarea ONE lrs-selftest/scan/base/echo\n";
+    const char *with =
+        "address 2:203/910\n"
+        "peer 2:203/910.1\n"
+        "server yes\n"
+        "inbound lrs-selftest/scan/in\n"
+        "outbound lrs-selftest/scan/out\n"
+        "state lrs-selftest/scan/node.state\n"
+        "echodir lrs-selftest/scan/echos\n"
+        "scanthis lrs-selftest/scan/scan.flg\n"
+        "[areas]\n"
+        "echoarea ONE lrs-selftest/scan/base/echo\n";
+    const char *off =
+        "address 2:203/910\n"
+        "peer 2:203/910.1\n"
+        "server yes\n"
+        "inbound lrs-selftest/scanoff/in\n"
+        "outbound lrs-selftest/scanoff/out\n"
+        "state lrs-selftest/scanoff/node.state\n"
+        "echodir lrs-selftest/scanoff/echos\n"
+        "[areas]\n"
+        "echoarea ONE lrs-selftest/scanoff/base/echo\n";
+    const char *empty_key =
+        "address 2:203/910\n"
+        "peer 2:203/910.1\n"
+        "server yes\n"
+        "inbound lrs-selftest/scan/in\n"
+        "outbound lrs-selftest/scan/out\n"
+        "state lrs-selftest/scan/node.state\n"
+        "echodir lrs-selftest/scan/echos\n"
+        "scanthis \"\"\n"
+        "[areas]\n"
+        "echoarea ONE lrs-selftest/scan/base/echo\n";
+    Config cfg;
+    char *text;
+    mkdir_one("lrs-selftest");
+    mkdir_one("lrs-selftest/scanoff");
+    mkdir_one("lrs-selftest/scanoff/in");
+    mkdir_one("lrs-selftest/scanoff/out");
+    mkdir_one("lrs-selftest/scanoff/echos");
+    mkdir_one("lrs-selftest/scanoff/base");
+    mkdir_one("lrs-selftest/scan");
+    mkdir_one("lrs-selftest/scan/in");
+    mkdir_one("lrs-selftest/scan/out");
+    mkdir_one("lrs-selftest/scan/echos");
+    mkdir_one("lrs-selftest/scan/base");
+    remove("lrs-selftest/scanoff/node.state");
+    remove("lrs-selftest/scanoff/scan.flg");
+    remove("lrs-selftest/scan/node.state");
+    remove(list);
+    remove("lrs-selftest/scan/busy.log");
+
+    expect(write_bytes("lrs-selftest/scan/empty.conf",
+            (const unsigned char *)empty_key, strlen(empty_key)) == 0, "empty scanthis conf");
+    expect(config_load("lrs-selftest/scan/empty.conf", &cfg) == 0, "load empty scanthis");
+    expect(cfg.scanthis[0] == '\0', "empty scanthis is off");
+    config_free(&cfg);
+
+    expect(write_bytes(off_conf, (const unsigned char *)off, strlen(off)) == 0, "scanoff conf");
+    expect(build_base("lrs-selftest/scanoff/base") == 0, "scanoff base");
+    expect(config_load(off_conf, &cfg) == 0 && cfg.scanthis[0] == '\0', "scanthis defaults off");
+    config_free(&cfg);
+    expect(scan_sync(off_conf, "lrs-selftest/scanoff/in/c0000001.lrs", 1, 100, msg1) == 0,
+        "sync without scanthis");
+    expect(area_msgno("lrs-selftest/scanoff/base/echo") == 1, "cursor moves without scanthis");
+    expect(!path_exists("lrs-selftest/scanoff/scan.flg"), "absent key creates no list");
+
+    expect(write_bytes(conf, (const unsigned char *)plain, strlen(plain)) == 0, "plain scan conf");
+    expect(config_load(conf, &cfg) == 0 && cfg.scanthis[0] == '\0', "plain conf has no scanthis");
+    config_free(&cfg);
+    expect(write_bytes(conf, (const unsigned char *)with, strlen(with)) == 0, "scanthis conf");
+    expect(config_load(conf, &cfg) == 0
+        && strcmp(cfg.scanthis, list) == 0, "scanthis path is kept");
+    config_free(&cfg);
+
+    expect(build_base("lrs-selftest/scan/base") == 0, "scan base");
+    /* hpt's line, without the newline a finished line would have.
+     * The tag we add has to stay on its own line. */
+    expect(write_bytes(list, (const unsigned char *)"kept", 4) == 0, "seed list without newline");
+    expect(scan_sync(conf, "lrs-selftest/scan/in/c0000001.lrs", 1, 100, msg1) == 0,
+        "sync appends scanthis");
+    expect(area_msgno(base) == 1, "scanthis sync moved the cursor");
+    text = read_all(list, NULL);
+    cr_strip(text);
+    expect(text && strcmp(text, "kept\nONE\n") == 0, "tag appended on its own line");
+    free(text);
+
+    expect(scan_sync(conf, "lrs-selftest/scan/in/c0000002.lrs", 2, 200, msg1) == 0,
+        "sync same cursor");
+    text = read_all(list, NULL);
+    cr_strip(text);
+    expect(text && tag_lines(text, "ONE") == 1, "same lastread is not listed again");
+    free(text);
+
+    expect(write_bytes(list, (const unsigned char *)"one\n", 4) == 0, "lowercase existing tag");
+    expect(scan_sync(conf, "lrs-selftest/scan/in/c0000003.lrs", 3, 300, msg2) == 0,
+        "sync while tag is already listed");
+    expect(area_msgno(base) == 2, "cursor moves when the tag is already listed");
+    text = read_all(list, NULL);
+    cr_strip(text);
+    expect(text && strcmp(text, "one\n") == 0, "existing tag is not duplicated");
+    free(text);
+
+    expect(remove(list) == 0, "remove list before create");
+    expect(scan_sync(conf, "lrs-selftest/scan/in/c0000004.lrs", 4, 400, msg1) == 0,
+        "sync creates the list");
+    text = read_all(list, NULL);
+    cr_strip(text);
+    expect(text && strcmp(text, "ONE\n") == 0, "missing list is created");
+    free(text);
+
+#ifdef _WIN32
+    {
+        HANDLE lock = CreateFileA(list, GENERIC_READ, 0, NULL, OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL, NULL);
+        expect(lock != INVALID_HANDLE_VALUE, "lock scanthis without sharing");
+        if (lock != INVALID_HANDLE_VALUE) {
+            log_open("lrs-selftest/scan/busy.log");
+            expect(scan_sync(conf, "lrs-selftest/scan/in/c0000005.lrs", 5, 500, msg2) == 0,
+                "busy scanthis still syncs");
+            log_close();
+            CloseHandle(lock);
+            expect(area_msgno(base) == 2, "cursor is written while scanthis is busy");
+            text = read_all(list, NULL);
+            cr_strip(text);
+            expect(text && strcmp(text, "ONE\n") == 0, "busy scanthis is left unchanged");
+            free(text);
+            text = read_all("lrs-selftest/scan/busy.log", NULL);
+            expect(text && strstr(text, "is busy") != NULL, "busy scanthis is logged");
+            free(text);
+        }
+    }
+#endif
+
+    mkdir_one("lrs-selftest/scan/dirflag");
+    {
+        const char *as_dir =
+            "address 2:203/910\n"
+            "peer 2:203/910.1\n"
+            "server yes\n"
+            "inbound lrs-selftest/scan/in\n"
+            "outbound lrs-selftest/scan/out\n"
+            "state lrs-selftest/scan/node.state\n"
+            "echodir lrs-selftest/scan/echos\n"
+            "scanthis lrs-selftest/scan/dirflag\n"
+            "[areas]\n"
+            "echoarea ONE lrs-selftest/scan/base/echo\n";
+        expect(write_bytes(conf, (const unsigned char *)as_dir, strlen(as_dir)) == 0,
+            "directory scanthis conf");
+    }
+    expect(scan_sync(conf, "lrs-selftest/scan/in/c0000006.lrs", 6, 600, msg1) == 0,
+        "directory scanthis still syncs");
+    expect(area_msgno(base) == 1, "cursor moves when scanthis is a directory");
+    expect(path_is_dir("lrs-selftest/scan/dirflag") == 1, "directory scanthis stays a directory");
+}
+
 int selftest(void)
 {
     g_fail = 0;
@@ -1668,6 +1904,7 @@ int selftest(void)
     test_nested_bases();
     test_ask_waits();
     test_reask();
+    test_scanthis();
     if (g_fail) {
         fprintf(stderr, "selftest: %d failure%s\n", g_fail, g_fail == 1 ? "" : "s");
         return 1;

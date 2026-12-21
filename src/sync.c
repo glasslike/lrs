@@ -4,6 +4,7 @@
 #include "base.h"
 #include "state.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -219,14 +220,140 @@ static void park(StArea *st, const char *from, const char *msgid, int64_t date,
     st->reply = 0;
 }
 
+/*
+ * Tell GoldED to rescan one echo. The file is the SEMAPHORE SCANTHIS
+ * list, which is also hpt's ImportLog: text, one echotag per line.
+ * hpt opens it with "a" and prints the name. This does the same append
+ * in binary, with an explicit newline, so the bytes do not depend on
+ * whether the C library rewrites newlines. GoldED reads the list in
+ * text mode and accepts both LF and CRLF.
+ *
+ * The tag is not written twice. hpt may already have listed the echo
+ * because mail landed there. Comparison is case-insensitive, which is
+ * how GoldED matches an echoid.
+ *
+ * Opening the file is allowed to fail. GoldED or hpt may be holding it,
+ * and on Windows that is a sharing violation. The cursor is already in
+ * the base; this run logs the skip and leaves the sync successful.
+ * The line is not remembered for a later run.
+ *
+ * Returns without touching the file when scanthis is not configured.
+ */
+static void scanthis_note(const Config *cfg, const char *tag)
+{
+    FILE *fp;
+    char buf[LRP_LINE];
+    int saved;
+    int ended_nl = 1;
+    int found = 0;
+    if (!cfg || !cfg->scanthis[0] || !tag || !tag[0])
+        return;
+    /* GoldED splits a line on space, tab and comma. A break inside
+     * the tag would glue it to the next echoid. Such a tag is not
+     * written; the cursor itself is unaffected. */
+    if (strpbrk(tag, "\r\n \t,")) {
+        log_msg("%s: scanthis tag is not a single echoid", tag);
+        return;
+    }
+    errno = 0;
+    fp = fopen(cfg->scanthis, "a+b");
+    if (!fp) {
+#ifdef _WIN32
+        DWORD winerr = GetLastError();
+#endif
+        saved = errno;
+#ifdef _WIN32
+        /* fopen reports a sharing violation only as EACCES. The
+         * Windows error still says which one it was, and a directory
+         * or a permissions failure must not be called "busy". */
+        if (winerr == ERROR_SHARING_VIOLATION) {
+            log_msg("scanthis %s is busy, %s left for a later run", cfg->scanthis, tag);
+            return;
+        }
+#endif
+        log_msg("scanthis %s is not written, %s left for a later run%s%s",
+            cfg->scanthis, tag, saved ? ": " : "", saved ? strerror(saved) : "");
+        return;
+    }
+    if (file_is_regular(fp) != 1) {
+        fclose(fp);
+        log_msg("scanthis %s is not a regular file, %s left for a later run",
+            cfg->scanthis, tag);
+        return;
+    }
+    /* "a+b" starts at the end. Rewind to see tags hpt already wrote.
+     * A line longer than the buffer is read in pieces; a tag cut in
+     * half across that boundary is not recognised and may be repeated.
+     * Echo tags are far shorter than LRP_LINE. */
+    if (fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        log_msg("scanthis %s is not written, %s left for a later run", cfg->scanthis, tag);
+        return;
+    }
+    while (fgets(buf, sizeof buf, fp)) {
+        char *tok;
+        size_t n = strlen(buf);
+        ended_nl = n > 0 && buf[n - 1] == '\n';
+        if (ended_nl)
+            buf[--n] = '\0';
+        if (n > 0 && buf[n - 1] == '\r')
+            buf[--n] = '\0';
+        tok = strtok(buf, ", \t");
+        while (tok) {
+            if (str_icmp(tok, tag) == 0)
+                found = 1;
+            tok = strtok(NULL, ", \t");
+        }
+    }
+    if (ferror(fp)) {
+        fclose(fp);
+        log_msg("scanthis %s is not written, %s left for a later run", cfg->scanthis, tag);
+        return;
+    }
+    if (found) {
+        fclose(fp);
+        log_debug(1, "%s: scanthis already listed", tag);
+        return;
+    }
+    /* A read must be followed by a seek before a write. Append mode
+     * still puts the bytes at the end. A list hpt left without a
+     * trailing newline would otherwise glue this tag onto its last one. */
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        log_msg("scanthis %s is not written, %s left for a later run", cfg->scanthis, tag);
+        return;
+    }
+    if (!ended_nl && fprintf(fp, "\n") < 0) {
+        fclose(fp);
+        log_msg("scanthis %s is not written, %s left for a later run", cfg->scanthis, tag);
+        return;
+    }
+    if (fprintf(fp, "%s\n", tag) < 0 || file_sync(fp) != 0) {
+        fclose(fp);
+        log_msg("scanthis %s is not written, %s left for a later run", cfg->scanthis, tag);
+        return;
+    }
+    if (fclose(fp) != 0)
+        log_msg("scanthis %s is not written, %s left for a later run", cfg->scanthis, tag);
+    else
+        log_debug(1, "%s: scanthis listed", tag);
+}
+
 /* 0 when msgno is in the lastread file, 1 when there is no JAM user
  * to attach it to yet (the cursor is parked), -1 on a disk error.
- * The base is closed on both failures. */
-static int put_lastread(Base *base, const CfgArea *area, StArea *st,
+ * The base is closed on both failures. A parked cursor is not a
+ * scanthis line: the list is updated only by the run that stores a
+ * different lastread number. The same number is not a move. */
+static int put_lastread(const Config *cfg, Base *base, const CfgArea *area, StArea *st,
     const char *from, const char *msgid, int64_t date, uint32_t msgno,
     uint32_t gen, uint32_t seen, int64_t updated)
 {
-    int rc = base_write_lastread(base, msgno);
+    uint32_t prev = 0;
+    int known = 0;
+    int rc;
+    if (cfg->scanthis[0])
+        known = base_read_lastread(base, &prev, NULL);
+    rc = base_write_lastread(base, msgno);
     if (rc == -2) {
         base_close(base);
         log_msg("%s: JAM user is unknown, cursor deferred", area->tag);
@@ -237,6 +364,8 @@ static int put_lastread(Base *base, const CfgArea *area, StArea *st,
         base_close(base);
         return -1;
     }
+    if (cfg->scanthis[0] && (known != 0 || prev != msgno))
+        scanthis_note(cfg, area->tag);
     return 0;
 }
 
@@ -357,7 +486,7 @@ static int apply_remote(const Config *cfg, const CfgArea *area, StArea *st,
     if (opened != 0)
         return -1;
     if (strcmp(msgid, "-") == 0) {
-        int wr = put_lastread(&base, area, st, from, msgid, date, 0, gen, seen, updated);
+        int wr = put_lastread(cfg, &base, area, st, from, msgid, date, 0, gen, seen, updated);
         if (wr != 0)
             return wr < 0 ? -1 : 0;
         adopt(st, "-", -1, 0, updated, gen);
@@ -380,7 +509,7 @@ static int apply_remote(const Config *cfg, const CfgArea *area, StArea *st,
         }
     }
     if (hit.found) {
-        int wr = put_lastread(&base, area, st, from, msgid, date, hit.msgno, gen, seen, updated);
+        int wr = put_lastread(cfg, &base, area, st, from, msgid, date, hit.msgno, gen, seen, updated);
         if (wr != 0)
             return wr < 0 ? -1 : 0;
         adopt(st, msgid, hit.date >= 0 ? hit.date : date, hit.msgno, updated, gen);
@@ -392,7 +521,7 @@ static int apply_remote(const Config *cfg, const CfgArea *area, StArea *st,
      * Land on the nearest survivor and remember that message, so the
      * next export does not announce the snap as a new reading session. */
     if (date >= 0 && hit.oldest >= 0 && date < hit.oldest && hit.have_fallback) {
-        int wr = put_lastread(&base, area, st, from, msgid, date, hit.fallback_msgno,
+        int wr = put_lastread(cfg, &base, area, st, from, msgid, date, hit.fallback_msgno,
             gen, seen, updated);
         if (wr != 0)
             return wr < 0 ? -1 : 0;

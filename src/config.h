@@ -30,6 +30,14 @@ typedef struct Config {
     char state[LRP_PATH];
     /* Optional. Empty means log_msg writes only to stderr. */
     char log[LRP_PATH];
+    /* Optional GoldED SCANTHIS list. Empty unless the config names a
+     * path: the same file hpt fills from ImportLog. When a lastread
+     * number actually changes, that echo's tag is appended, one tag
+     * per line. GoldED reads the file as text and deletes it after
+     * scanning those echoes. A cursor that is only parked (base busy,
+     * message not tossed yet, JAM user unknown) is not listed until
+     * the run that stores it. */
+    char scanthis[LRP_PATH];
     /* Debug verbosity threshold. 0 when the key is absent, 0, no, or
      * off. A number is that threshold. yes, on, or a bare debuglog is
      * LRS_DEBUG_MAX, every debug line. A line is logged when its level

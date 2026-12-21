@@ -4,6 +4,7 @@ All notable changes to `lrs` are documented in this file.
 
 ## [Unreleased]
 
+- Append an echo tag to the optional `scanthis` file when a sync changes that echo's lastread, so GoldED's selective scan reloads the cursor.
 - Add support for GoldED Fido `*.MSG` areas (`msguser` config key and `lastread` word synchronization compatible with GoldED, HPT, and FTS-0001).
 - Pick up Squish and JAM bases stored one level inside subdirectories of `echodir` without treating container directories as echoes.
 - Update `lrs.conf.example` and manuals (`README.md`, `README_RU.md`).

@@ -70,6 +70,18 @@ log D:\fido\lrs.log
 # including ones added later.
 # debuglog 1
 
+# Optional. GoldED's SEMAPHORE SCANTHIS file, the same path as hpt
+# ImportLog. When a sync changes a lastread number, that echo's tag is
+# appended on its own line so GoldED scans the echo and shows the new
+# cursor. An echo with no new mail is not in hpt's list, and the area
+# list would otherwise keep the cursor from the previous scan.
+# No line, or an empty path: the file is not touched.
+# If the file is busy, the tag is left out of this run. The cursor is
+# still written and the sync still succeeds. A cursor that could not
+# be stored yet (the base is open, the message is not in the base, the
+# JAM user is unknown) is not listed until the run that stores it.
+# scanthis D:\fido\flags\scan_this.flg
+
 # Directory of echo bases. A short echoarea line uses echodir/<tag>
 # as the base name, without .sqd or .jhr. For Msg that path is the
 # directory. lrs opens whichever base is there. Two formats for one

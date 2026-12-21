@@ -35,7 +35,12 @@ give the other end, leaves it one file to transfer.
 
 Inbound first. Inbound holds the snapshots received from the other end.
 `lrs` copies those cursors into its own bases and deletes a file it has
-already taken in.
+already taken in. When `scanthis` names the file GoldED reads as
+`SEMAPHORE SCANTHIS` (hpt writes that file from `ImportLog`), an echo
+whose lastread number changed in this pass is appended there, one tag
+on a line. GoldED then scans that echo. The area list otherwise keeps
+the cursor from the last scan, including for an echo that received no
+new mail.
 
 Outbound second. The editor moved a cursor, or the echo list changed on
 the point, so `lrs` has to be run after you leave the editor. The program
@@ -102,6 +107,7 @@ that line out.
 | `outbound` | Where `lrs` puts its snapshot and the flow line. |
 | `state` | The program's memory, `lrs.state`. The editor does not read it. |
 | `log` | If set, the log is also appended to a file. |
+| `scanthis` | Optional. Path of GoldED's `SEMAPHORE SCANTHIS` file, the same file as hpt `ImportLog`. When a lastread number changes, the echo tag is appended. Absent or empty, the file is not touched. If the file is busy or cannot be opened, that tag is skipped and the sync still succeeds. A cursor that is only remembered, because the base is open, the message is not there yet, or the JAM user is unknown, is listed on the later run that stores it. |
 | `debuglog` | Verbosity. Absent, `no`, or `0` writes no debug line. A number is that level and every quieter one. `1` logs file operations: lookups and opens of `.sqd` and `.sqi`, each `.sql` as one line of every slot and its lastread (a star on `squishuser`), and a Msg `lastread` the same way (a star on `msguser`). `yes`, or a bare key, is the maximum level, so it also includes debug lines added later. Debug lines are appended only to the `log` file, never printed. |
 | `echodir` | Where the bases live. A short `echoarea` line means `echodir/<tag>`. |
 | `squishuser` | Which Squish user is ours. GoldED's squish user number. Default 0, the first. |

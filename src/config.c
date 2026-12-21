@@ -854,6 +854,17 @@ int config_load(const char *path, Config *cfg)
         /* Optional. Absent or empty: no log file is opened. */
         else if (strcmp(line, "log") == 0)
             snprintf(cfg->log, sizeof cfg->log, "%s", val);
+        /* Optional. Absent or empty: GoldED's scan list is not touched.
+         * A truncated path would append the tag to the wrong file. */
+        else if (strcmp(line, "scanthis") == 0) {
+            if (strlen(val) >= sizeof cfg->scanthis) {
+                log_msg("%s:%d: scanthis is too long", path, lineno);
+                fclose(fp);
+                config_free(cfg);
+                return -1;
+            }
+            snprintf(cfg->scanthis, sizeof cfg->scanthis, "%s", val);
+        }
         /* yes/on is the ceiling, so it stays "every debug line" when a
          * higher level is added. no/off is 0. A number is that threshold
          * and nothing above it. */

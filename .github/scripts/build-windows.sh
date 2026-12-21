@@ -56,9 +56,11 @@ rm -rf build
 # win64 is the same stamp. There is no 64-bit Windows older than
 # XP x64, and a 5.1 header still loads there.
 #
-# Ninja, not MinGW Makefiles. The mingw cmake package already pulls
-# ninja in. The gcc package does not ship mingw32-make, and that
-# generator then stops before it ever looks for gcc.
+# Ninja, not MinGW Makefiles. The gcc package does not ship
+# mingw32-make, and that generator then stops before it looks for gcc.
+# The 64-bit cmake package depends on ninja. The 32-bit package is
+# cmake-bootstrap, which provides cmake and does not, so windows.yml
+# installs mingw-w64-i686-ninja beside it.
 step "Configure (${LRS_WIN_TAG})"
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
 	-DCMAKE_C_FLAGS="-D_WIN32_WINNT=0x0501 -DWINVER=0x0501" \

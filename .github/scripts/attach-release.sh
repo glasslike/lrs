@@ -86,7 +86,10 @@ cleanup() {
 trap cleanup EXIT
 
 if ! gh release view "$tag" >/dev/null 2>&1; then
-	create_args=(release create "$tag" --title "$tag")
+	# Published releases are titled "lrs 0.2.0", not "v0.2.0".
+	# The tag keeps the leading v. The title is the program name plus
+	# the version, so a -dev tag becomes "lrs 0.1.5-dev".
+	create_args=(release create "$tag" --title "lrs ${ver}")
 
 	# Any hyphenated SemVer suffix (such as -dev or -rc1) is a prerelease
 	# and must not hijack the repository's "Latest" release badge.

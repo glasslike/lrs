@@ -4,6 +4,8 @@ All notable changes to `lrs` are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-21
+
 - Append an echo tag to the optional `scanthis` file when a sync changes that echo's lastread, so GoldED's selective scan reloads the cursor.
 - Add support for GoldED Fido `*.MSG` areas (`msguser` config key and `lastread` word synchronization compatible with GoldED, HPT, and FTS-0001).
 - Pick up Squish and JAM bases stored one level inside subdirectories of `echodir` without treating container directories as echoes.
@@ -41,7 +43,8 @@ All notable changes to `lrs` are documented in this file.
 - Add automated binary builds for Windows (`win32`/`win64`, XP-compatible msvcrt), Debian 12 and 13 (`amd64`/`arm64`), and NetBSD 11 (`amd64`).
 - Expose `flock` (`_NETBSD_SOURCE`) when building on NetBSD.
 
-[Unreleased]: https://github.com/glasslike/lrs/compare/v0.1.5...dev
+[Unreleased]: https://github.com/glasslike/lrs/compare/v0.2.0...dev
+[0.2.0]: https://github.com/glasslike/lrs/compare/v0.1.5...v0.2.0
 [0.1.5]: https://github.com/glasslike/lrs/compare/v0.1.5-dev...v0.1.5
 [0.1.5-dev]: https://github.com/glasslike/lrs/compare/v0.1.4-dev...v0.1.5-dev
 [0.1.4-dev]: https://github.com/glasslike/lrs/compare/v0.1.3-dev...v0.1.4-dev
